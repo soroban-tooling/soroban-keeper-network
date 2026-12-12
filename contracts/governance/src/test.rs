@@ -913,7 +913,7 @@ fn test_read_only_views_at_all_lifecycle_stages() {
         ProposalStatus::Active
     );
     assert_eq!(
-        client.get_proposal_state(&proposal_id),
+        client.get_proposal_status(&proposal_id),
         ProposalStatus::Active
     );
 
@@ -960,7 +960,7 @@ fn test_read_only_views_at_all_lifecycle_stages() {
         ProposalStatus::Active
     );
     assert_eq!(
-        client.get_proposal_state(&proposal_id),
+        client.get_proposal_status(&proposal_id),
         ProposalStatus::Active
     );
 
@@ -972,7 +972,7 @@ fn test_read_only_views_at_all_lifecycle_stages() {
         ProposalStatus::Passed
     );
     assert_eq!(
-        client.get_proposal_state(&proposal_id),
+        client.get_proposal_status(&proposal_id),
         ProposalStatus::Passed
     );
     assert_eq!(client.is_executable(&proposal_id), false);
@@ -987,7 +987,7 @@ fn test_read_only_views_at_all_lifecycle_stages() {
         ProposalStatus::Queued
     );
     assert_eq!(
-        client.get_proposal_state(&proposal_id),
+        client.get_proposal_status(&proposal_id),
         ProposalStatus::Queued
     );
     assert_eq!(client.is_executable(&proposal_id), false);
@@ -1004,7 +1004,7 @@ fn test_read_only_views_at_all_lifecycle_stages() {
         ProposalStatus::Queued
     );
     assert_eq!(
-        client.get_proposal_state(&proposal_id),
+        client.get_proposal_status(&proposal_id),
         ProposalStatus::Queued
     );
 
@@ -1017,7 +1017,7 @@ fn test_read_only_views_at_all_lifecycle_stages() {
         ProposalStatus::Executed
     );
     assert_eq!(
-        client.get_proposal_state(&proposal_id),
+        client.get_proposal_status(&proposal_id),
         ProposalStatus::Executed
     );
     assert_eq!(client.is_executable(&proposal_id), false);
@@ -1045,7 +1045,7 @@ fn test_read_only_views_at_all_lifecycle_stages() {
         ProposalStatus::Defeated
     );
     assert_eq!(
-        client.get_proposal_state(&prop_fail_id),
+        client.get_proposal_status(&prop_fail_id),
         ProposalStatus::Defeated
     );
 
@@ -1059,7 +1059,7 @@ fn test_read_only_views_at_all_lifecycle_stages() {
         ProposalStatus::Defeated
     );
     assert_eq!(
-        client.get_proposal_state(&prop_fail_id),
+        client.get_proposal_status(&prop_fail_id),
         ProposalStatus::Defeated
     );
 }
