@@ -385,7 +385,7 @@ describe("Integration: Precheck → Filter → Rank", () => {
       estimatedClaimFeeStroops: 10000n,
       estimatedExecuteBaseFeeStroops: 50000n,
     };
-    const ranked = evaluateAndRankCandidates(filtered, profitabilityConfig, 10);
+    const { selected: ranked } = await evaluateAndRankCandidates(filtered, profitabilityConfig, 10);
 
     // Should have ranked the remaining candidates
     expect(ranked).toHaveLength(2);

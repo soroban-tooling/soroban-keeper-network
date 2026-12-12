@@ -59,6 +59,7 @@ pub enum DataKey {
     Checkpoint(Address, u32),
 }
 
+pub const VERSION: u32 = 1;
 pub const DECIMALS: u32 = 7;
 pub const ONE_TOKEN: i128 = 10_000_000; // 10^7 stroops / base units
 
@@ -78,6 +79,11 @@ pub struct GovernanceToken;
 
 #[contractimpl]
 impl GovernanceToken {
+    /// Returns the contract ABI/schema version.
+    pub fn version(_env: Env) -> u32 {
+        VERSION
+    }
+
     /// Initializes the $KPRS governance token and mints the fixed 100M supply
     /// strictly according to the initial allocation breakdown:
     /// - 40% (40M KPRS) to early keepers retroactive distribution

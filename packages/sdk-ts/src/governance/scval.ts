@@ -5,7 +5,7 @@
 import { Address, StrKey, nativeToScVal, scValToNative, xdr } from "@stellar/stellar-sdk";
 
 import { GovernanceSdkError } from "./errors.js";
-import { GovernableAction, Proposal, ProposalStatus, VoteType } from "./types.js";
+import { GovernableAction, Proposal, ProposalStatus } from "./types.js";
 
 export type IntegerInput = bigint | number;
 
