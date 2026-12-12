@@ -7,7 +7,6 @@ import {
   Account,
   BASE_FEE,
   Contract,
-  Operation,
   StrKey,
   TransactionBuilder,
   rpc,
@@ -17,22 +16,10 @@ import {
 
 import type { TransactionSigner } from "../core/caller.js";
 import { keypairSigner } from "../client.js";
-import {
-  GovernanceContractError,
-  GovernanceErrorCode,
-  GovernanceSdkError,
-  toGovernanceError,
-} from "./errors.js";
+import { GovernanceSdkError, toGovernanceError } from "./errors.js";
 import type { IntegerInput } from "./scval.js";
-import {
-  actionToScVal,
-  addressArg,
-  scValToProposal,
-  toBigInt,
-  u32Arg,
-  u64Arg,
-} from "./scval.js";
-import { GovernableAction, Proposal, ProposalStatus, VoteType } from "./types.js";
+import { actionToScVal, addressArg, scValToProposal, u32Arg, u64Arg } from "./scval.js";
+import { GovernableAction, Proposal, VoteType } from "./types.js";
 
 export { keypairSigner };
 export type { TransactionSigner };
