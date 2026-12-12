@@ -1,4 +1,4 @@
-use keeper_oracle_client::{
+use oracle_client::{
     mock::{MockReflector, MockReflectorClient},
     Asset,
 };
