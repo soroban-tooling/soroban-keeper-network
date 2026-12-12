@@ -1,12 +1,14 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, Address, BytesN, Env, Symbol,
+    contract, contracterror, contractimpl, contracttype, vec, Address, BytesN, Env, IntoVal,
+    Symbol, Val,
 };
 
 pub mod events;
 pub use events::*;
 
+pub const VERSION: u32 = 1;
 pub const ONE_TOKEN: i128 = 10_000_000; // 10^7 stroops (7 decimals)
 pub const DEFAULT_PROPOSAL_THRESHOLD: i128 = 100_000 * ONE_TOKEN; // 100,000 KPRS
 pub const DEFAULT_VOTING_PERIOD: u32 = 50_400; // ~7 days in ledgers (at ~5s per ledger)
@@ -754,9 +756,41 @@ impl GovernanceContract {
         env.storage().instance().get(&DataKey::Registry).unwrap()
     }
 
+    /// Accepts admin control of `registry` from `current_admin` via a one-time
+    /// migration handshake calling `registry.transfer_admin(current_admin, governance)`.
+    pub fn accept_admin(
+        env: Env,
+        current_admin: Address,
+        registry: Address,
+    ) -> Result<(), GovernanceError> {
+        if !env.storage().instance().has(&DataKey::Initialized) {
+            return Err(GovernanceError::NotInitialized);
+        }
+        current_admin.require_auth();
+
+        let args: soroban_sdk::Vec<Val> = vec![
+            &env,
+            current_admin.into_val(&env),
+            env.current_contract_address().into_val(&env),
+        ];
+        match env.try_invoke_contract::<(), soroban_sdk::Error>(
+            &registry,
+            &Symbol::new(&env, "transfer_admin"),
+            args,
+        ) {
+            Ok(Ok(())) => {
+                env.storage()
+                    .instance()
+                    .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_BUMP_LEDGERS);
+                Ok(())
+            }
+            _ => Err(GovernanceError::RegistryCallFailed),
+        }
+    }
+
     /// Contract version identifier.
     pub fn version(_env: Env) -> u32 {
-        1
+        VERSION
     }
 }
 

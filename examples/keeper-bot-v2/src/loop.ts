@@ -17,6 +17,7 @@
 
 import type {
   CandidateTask,
+  ConditionEvaluationOptions,
   EvaluatedCandidate,
   RoundSummary,
   KeeperBotConfig,
@@ -24,7 +25,12 @@ import type {
 } from "./types.js";
 import { rankCandidatesByProfit, selectTopCandidates } from "./ranking.js";
 import type { ProfitabilityConfig } from "./profitability.js";
-import type { OracleConditionEvaluator, OracleFeed } from "./conditions.js";
+import type {
+  OracleConditionEvaluator,
+  OracleFeed,
+  OracleFeedData,
+  OraclePriceThresholdCondition,
+} from "./conditions.js";
 
 /**
  * Configuration for oracle condition checking in the round
@@ -117,4 +123,154 @@ export async function evaluateAndRankCandidates(
   const selected = selectTopCandidates(ranked, maxTasksPerRound);
 
   return { selected, skippedByCondition };
+}
+
+interface FeedId {
+  base: string;
+  quote: string;
+}
+
+/**
+ * Decode an oracle price-threshold condition from candidate calldata.
+ * Format: [0x01][feedIdLen][base/quote UTF-8][16-byte BE threshold][1-byte dir][1-byte decimals]
+ */
+function decodeOraclePriceThresholdCondition(
+  calldata: Buffer
+): OraclePriceThresholdCondition | undefined {
+  if (!calldata || calldata.length < 2 || calldata[0] !== 0x01) {
+    return undefined;
+  }
+  const feedIdLen = calldata[1]!;
+  const minLen = 2 + feedIdLen + 16 + 1 + 1;
+  if (calldata.length < minLen) {
+    return undefined;
+  }
+  const feedIdStr = calldata.subarray(2, 2 + feedIdLen).toString("utf-8");
+  const slashIdx = feedIdStr.indexOf("/");
+  if (slashIdx <= 0 || slashIdx === feedIdStr.length - 1) {
+    return undefined;
+  }
+  const base = feedIdStr.slice(0, slashIdx);
+  const quote = feedIdStr.slice(slashIdx + 1);
+
+  const thresholdOffset = 2 + feedIdLen;
+  const threshold = calldata.readBigInt64BE(thresholdOffset + 8);
+  const dirByte = calldata[thresholdOffset + 16];
+  const direction: "above" | "below" = dirByte === 0x00 ? "above" : "below";
+  const decimals = calldata[thresholdOffset + 17]!;
+
+  return {
+    feedId: { base, quote },
+    threshold,
+    direction,
+    decimals,
+  };
+}
+
+export interface OraclePreCheckResult {
+  candidates: EvaluatedCandidate[];
+  skippedByOraclePrediction: bigint[];
+  cache: {
+    getStats: () => { distinctFeeds: number };
+  };
+}
+
+/**
+ * Pre-check oracle price-threshold conditions for candidate tasks using a per-round feed cache.
+ */
+export async function preCheckOracleConditions(
+  candidates: EvaluatedCandidate[],
+  readFeedFn: (feedId: FeedId) => Promise<OracleFeedData>,
+  options: ConditionEvaluationOptions = {}
+): Promise<OraclePreCheckResult> {
+  const feedCache = new Map<string, OracleFeedData>();
+  const cacheView = {
+    getStats: () => ({ distinctFeeds: feedCache.size }),
+  };
+
+  if (options.useOraclePrediction === false) {
+    return {
+      candidates,
+      skippedByOraclePrediction: [],
+      cache: cacheView,
+    };
+  }
+
+  const fallbackToSimulation = options.fallbackToSimulation ?? true;
+  const updatedCandidates: EvaluatedCandidate[] = [];
+  const skippedByOraclePrediction: bigint[] = [];
+
+  for (const candidate of candidates) {
+    const decoded = decodeOraclePriceThresholdCondition(candidate.calldata);
+    if (!decoded) {
+      updatedCandidates.push(candidate);
+      continue;
+    }
+
+    const cacheKey = `${decoded.feedId.base}/${decoded.feedId.quote}`;
+    let feedData = feedCache.get(cacheKey);
+    if (!feedData) {
+      try {
+        feedData = await readFeedFn(decoded.feedId);
+        feedCache.set(cacheKey, feedData);
+      } catch {
+        if (fallbackToSimulation) {
+          updatedCandidates.push(candidate);
+        } else {
+          skippedByOraclePrediction.push(candidate.taskId);
+          updatedCandidates.push({
+            ...candidate,
+            condition: {
+              ...candidate.condition,
+              prediction: {
+                claimable: false,
+                method: "oracle_feed",
+                timestamp: Math.floor(Date.now() / 1000),
+              },
+              skipped_simulation: true,
+            },
+          });
+        }
+        continue;
+      }
+    }
+
+    const claimable =
+      decoded.direction === "above"
+        ? feedData.price >= decoded.threshold
+        : feedData.price <= decoded.threshold;
+
+    if (!claimable) {
+      skippedByOraclePrediction.push(candidate.taskId);
+    }
+
+    updatedCandidates.push({
+      ...candidate,
+      condition: {
+        ...candidate.condition,
+        prediction: {
+          claimable,
+          method: "oracle_feed",
+          timestamp: feedData.timestamp,
+        },
+        skipped_simulation: true,
+      },
+    });
+  }
+
+  return {
+    candidates: updatedCandidates,
+    skippedByOraclePrediction,
+    cache: cacheView,
+  };
+}
+
+/**
+ * Filter out candidates whose off-chain oracle prediction determined they are not claimable.
+ * Candidates without an oracle prediction are preserved (they fall back to simulation).
+ */
+export function filterByOraclePrediction(
+  candidates: EvaluatedCandidate[]
+): EvaluatedCandidate[] {
+  return candidates.filter((c) => c.condition?.prediction?.claimable !== false);
 }
