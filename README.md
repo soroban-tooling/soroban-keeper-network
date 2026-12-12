@@ -50,6 +50,36 @@
 
 ---
 
+## Repository Structure
+
+```text
+soroban-keeper-network/
+├── contracts/                   # Soroban smart contracts (Rust -> WASM)
+│   ├── keeper-registry/         # Core task registry, escrow, staking, reputation, fees
+│   ├── treasury/                # Protocol fee receiver and basis-point splitter
+│   ├── governance/              # Token-weighted, timelocked on-chain governance
+│   ├── governance-token/        # $KPRS voting token with historical checkpoints & vesting
+│   ├── oracle-client/           # Shared Reflector oracle client library
+│   ├── conditions/              # ITaskCondition contracts (time-window, price-threshold, oracle-deviation)
+│   └── verifiers/               # IKeeperVerifier contracts (task-bound, test-support)
+├── indexer/                     # Rust event indexer (Axum REST/WebSocket + SQLite + OpenAPI)
+├── rust-sdk/                    # Typed Rust client SDK & cross-contract helpers
+├── packages/                    # TypeScript packages
+│   ├── sdk-ts/                  # Typed TypeScript SDK (@soroban-keeper-network/sdk) + React hooks
+│   ├── indexer-client/          # Typed REST/WebSocket client for the indexer
+│   └── cli/                     # `skn` operator & developer CLI
+├── apps/
+│   └── dashboard/               # React + Vite + Freighter operator dashboard
+├── examples/                    # Reference bots (keeper-bot, keeper-bot-v2) & 14 dApp recipes
+├── fuzz/                        # libFuzzer / cargo-fuzz targets for contract invariants
+├── docs/                        # Architecture, design docs, security reviews, runbooks, mdBook site
+├── ops/                         # Docker Compose observability stack, Prometheus & Grafana configs
+├── incidents/                   # Incident response drills and templates
+└── scripts/                     # Build, deploy, WASM optimization, and CI verification scripts
+```
+
+---
+
 ## Problem & Solution
 
 ### The Problem
@@ -132,11 +162,11 @@ A **shared, permissionless, on-chain coordination layer** where:
 - [x] **On-chain execution verifier interface** — target contracts implement `IKeeperVerifier` and `execute_task` calls them before crediting the keeper (see [docs/VERIFIER_DESIGN.md](docs/VERIFIER_DESIGN.md)); an admin-curated allowlist and the reference verifiers (signature/oracle/tx-inclusion) remain open follow-up issues
 - [x] **Batch task registration** — `batch_register_tasks` registers up to `MAX_BATCH_SIZE` tasks in one transaction under a single owner auth, with a `max_total_reward` escrow ceiling (see [docs/BATCH_OPERATIONS.md](docs/BATCH_OPERATIONS.md))
 - [x] **Task conditions** — optional fail-closed `ITaskCondition::is_met` callback before claiming, including batch registration and indexed rejection telemetry (see [docs/TASK_CONDITIONS_DESIGN.md](docs/TASK_CONDITIONS_DESIGN.md))
-- [ ] **Keeper reputation scores** — slash stake for missed executions
-- [ ] **Keeper staking** — stake XLM or governance token for priority and dispute resolution
-- [ ] **Governance token ($KPRS)** — vote on fee parameters, upgrades, whitelists
-- [ ] **Treasury contract** — protocol fees flow to stakers
-- [ ] **Subgraph / indexer** — TheGraph-style event indexing for analytics
+- [x] **Keeper reputation scores** — on-chain execution/missed-lock tracking with lazy ledger decay and admin-configurable eligibility floor (see [docs/REPUTATION.md](docs/REPUTATION.md))
+- [x] **Keeper staking** — bonded stake escrow, unbonding delay, slashing & appeals, and minimum stake floor (see [docs/STAKING_GUIDE.md](docs/STAKING_GUIDE.md))
+- [x] **Governance token ($KPRS) & Governance** — checkpointed voting token and timelocked proposals over enumerated registry actions (see [docs/GOVERNANCE_DESIGN.md](docs/GOVERNANCE_DESIGN.md))
+- [x] **Treasury contract** — protocol fees sweep to `contracts/treasury` and split by basis-point shares (see [docs/TREASURY.md](docs/TREASURY.md))
+- [x] **Event indexer** — Rust REST + WebSocket event indexer with OpenAPI spec and typed client (see [docs/INDEXER_DESIGN.md](docs/INDEXER_DESIGN.md))
 
 ### Phase 3 (Vision)
 

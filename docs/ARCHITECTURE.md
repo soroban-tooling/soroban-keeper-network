@@ -17,7 +17,7 @@ flowchart TB
 
     subgraph OffChain["Off-Chain Infrastructure"]
         Indexer["Event Indexer (indexer/)"]
-        PG[("PostgreSQL")]
+        DB[("SQLite")]
         BotV2["Keeper Bot v2 (examples/keeper-bot-v2)"]
         BotV1["Keeper Bot v1 (examples/keeper-bot)"]
     end
@@ -56,7 +56,7 @@ flowchart TB
     Registry -.->|"Soroban RPC getEvents"| Indexer
     Treasury -.->|"Soroban RPC getEvents"| Indexer
     Gov -.->|"Soroban RPC getEvents"| Indexer
-    Indexer <--> PG
+    Indexer <--> DB
     IdxClient -->|"REST / WebSocket"| Indexer
 
     BotV2 -->|"discover tasks (indexer or RPC)"| Indexer
@@ -75,7 +75,7 @@ flowchart TB
 | **Oracle client** | `contracts/oracle-client` | [contracts/oracle-client/README.md](../contracts/oracle-client/README.md) | Shared oracle price-feed client used by oracle-backed task conditions |
 | **Task conditions** | `contracts/conditions/` | [docs/TASK_CONDITIONS_DESIGN.md](TASK_CONDITIONS_DESIGN.md) | Reference `ITaskCondition` contracts (`price-threshold`, `oracle-deviation`, `time-window`) evaluated before `claim_task` |
 | **Verifier test support** | `contracts/verifiers/test-support` | [contracts/verifiers/test-support/README.md](../contracts/verifiers/test-support/README.md) | Reference/mock `IKeeperVerifier` contracts for testing proof verification |
-| **Event indexer** | `indexer/` | [indexer/README.md](../indexer/README.md) | Polls Soroban RPC `getEvents`, stores raw events in PostgreSQL, builds queryable task/keeper/admin/governance projections, serves REST & WebSocket APIs |
+| **Event indexer** | `indexer/` | [indexer/README.md](../indexer/README.md) | Polls Soroban RPC `getEvents`, stores raw events in SQLite (`sqlx`), builds queryable task/keeper/admin projections, serves REST & WebSocket APIs |
 | **Keeper Bot v2** | `examples/keeper-bot-v2` | [examples/keeper-bot-v2/README.md](../examples/keeper-bot-v2/README.md) | Production TypeScript keeper bot with indexer/RPC task discovery, condition evaluation, profitability ranking, multi-account management, SQLite state, and metrics |
 | **Keeper Bot v1 (example)** | `examples/keeper-bot` | [examples/keeper-bot/EXAMPLES.md](../examples/keeper-bot/EXAMPLES.md) | Lightweight reference JavaScript keeper bot |
 | **Batch register helper** | `examples/batch-register` | [examples/batch-register/README.md](../examples/batch-register/README.md) | Task-owner CLI helper for submitting `batch_register_tasks` from CSV/JSON |
@@ -88,7 +88,7 @@ flowchart TB
 ## End-to-End Data Flow
 
 1. **Task registration:** A dApp or operator calls `register_task` or `batch_register_tasks` (directly, via `packages/sdk-ts`, `rust-sdk`, `packages/cli`, or `examples/batch-register`). The registry pulls the escrowed reward from the owner via the reward token contract, stores `Task(id)`, and emits `TaskRegistered` (and `VerifierAttached` if a verifier is set).
-2. **Event indexing:** `indexer/` continuously polls Soroban RPC `getEvents` with a persisted cursor, writes idempotent raw event rows to PostgreSQL, updates `tasks`, `keepers`, `admin_state`, and governance projections, and exposes them over REST and WebSocket (`packages/indexer-client`).
+2. **Event indexing:** `indexer/` continuously polls Soroban RPC `getEvents` with a persisted cursor, writes idempotent raw event rows to SQLite, derives task/keeper/admin views, and exposes them over REST and WebSocket (`packages/indexer-client`).
 3. **Discovery, condition & profitability check:** `examples/keeper-bot-v2` (or `examples/keeper-bot`) discovers pending tasks via the indexer or RPC, evaluates any attached `ITaskCondition`, checks verifier support, and runs `estimateTaskProfitability` (see [docs/ECONOMICS.md](ECONOMICS.md)) to rank profitable candidates.
 4. **Claim & execution:** The winning keeper calls `claim_task(task_id)`. The registry checks pause state, minimum stake, reputation floor, and any `ITaskCondition::is_met(task_id)` callback, then locks the task for `lock_ledgers`. The keeper performs the off-chain/target action and submits `execute_task(task_id, proof)`. If a verifier is attached, `IKeeperVerifier::verify` must return `true` before any state mutation.
 5. **Settlement & fee routing:** `execute_task` splits the reward into `keeper_net` (credited to `KeeperReward` or `PendingReward` if a dispute window is active) and `protocol_fee` (added to `FeesAccrued`). Keepers pull earnings via `withdraw_rewards`. The admin sweeps `FeesAccrued` to `contracts/treasury`, where `distribute` allocates shares to configured recipients.
