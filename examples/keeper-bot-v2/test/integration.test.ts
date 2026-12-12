@@ -107,7 +107,7 @@ describe("integration workflows", () => {
   });
 
   describe("evaluateAndRankCandidates orchestration", () => {
-    it("orchestrates discovery to selection correctly", () => {
+    it("orchestrates discovery to selection correctly", async () => {
       const candidates = [
         createCandidate(1n, 100_000n),
         createCandidate(2n, 500_000n),
@@ -116,25 +116,25 @@ describe("integration workflows", () => {
       const config = createConfig();
       const maxTasksPerRound = 2;
 
-      const selected = evaluateAndRankCandidates(candidates, config, maxTasksPerRound);
+      const { selected } = await evaluateAndRankCandidates(candidates, config, maxTasksPerRound);
 
       expect(selected).toHaveLength(2);
       expect(selected[0]!.taskId).toBe(2n);
       expect(selected[1]!.taskId).toBe(3n);
     });
 
-    it("handles edge case: orchestration with no candidates", () => {
-      const selected = evaluateAndRankCandidates([], createConfig(), 5);
+    it("handles edge case: orchestration with no candidates", async () => {
+      const { selected } = await evaluateAndRankCandidates([], createConfig(), 5);
       expect(selected).toHaveLength(0);
     });
 
-    it("handles edge case: orchestration with budget of 0", () => {
+    it("handles edge case: orchestration with budget of 0", async () => {
       const candidates = [
         createCandidate(1n, 100_000n),
         createCandidate(2n, 500_000n),
       ];
 
-      const selected = evaluateAndRankCandidates(candidates, createConfig(), 0);
+      const { selected } = await evaluateAndRankCandidates(candidates, createConfig(), 0);
       expect(selected).toHaveLength(0);
     });
   });
@@ -273,7 +273,7 @@ describe("integration workflows", () => {
       expect(results[0]).toBe(2n);
     });
 
-    it("workflow result consistency independent of implementation detail", () => {
+    it("workflow result consistency independent of implementation detail", async () => {
       const candidates = [
         createCandidate(1n, 100_000n),
         createCandidate(2n, 500_000n),
@@ -286,7 +286,7 @@ describe("integration workflows", () => {
       const selectedA = selectTopCandidates(ranked, 2);
 
       // Method B: using orchestration function
-      const selectedB = evaluateAndRankCandidates(candidates, config, 2);
+      const { selected: selectedB } = await evaluateAndRankCandidates(candidates, config, 2);
 
       // Should produce identical results
       expect(selectedA.map((c) => c.taskId)).toEqual(selectedB.map((c) => c.taskId));

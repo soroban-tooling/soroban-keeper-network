@@ -105,7 +105,7 @@ export class OracleFeedCache {
  * @param calldata - Task calldata buffer
  * @returns Array of feed IDs referenced in this task
  */
-export function extractFeedIds(calldata: Buffer): string[] {
+export function extractFeedIds(_calldata: Buffer): string[] {
   // Placeholder: Extract feed IDs from calldata
   // This would be implemented based on the actual oracle condition schema
   // For now, return empty array
