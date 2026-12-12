@@ -8,7 +8,7 @@
  * 4. Statistics tracking provides observability
  */
 
-import { describe, it, beforeEach } from "vitest";
+import { describe, it } from "vitest";
 import assert from "node:assert";
 import type { EvaluatedCandidate } from "../src/types.js";
 import {
@@ -76,7 +76,7 @@ describe("Condition Evaluation Fallback (Issue #665)", () => {
       const disagreementLogs = logs.filter((m) => m.includes("DISAGREEMENT"));
       assert.strictEqual(disagreementLogs.length, 1);
       assert.ok(disagreementLogs[0]!.includes("Task 2"));
-      assert.ok(disagreementLogs[0]!.includes("Predicted=true"));
+      assert.ok(disagreementLogs[0]!.includes("Predicted condition=true"));
       assert.ok(disagreementLogs[0]!.includes("simulation result=false"));
     });
 

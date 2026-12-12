@@ -8,15 +8,12 @@
  * 4. Fallback to simulation recovers from stale predictions
  */
 
-import { describe, it, beforeEach } from "vitest";
+import { describe, it } from "vitest";
 import assert from "node:assert";
 import type { EvaluatedCandidate, OracleFeed } from "../src/conditions.js";
 import {
   OracleFeedCache,
   OracleConditionEvaluator,
-  evaluateOracleCondition,
-  checkOracleConditions,
-  partitionByOracleCondition,
   checkConditionDisagreement,
 } from "../src/conditions.js";
 
