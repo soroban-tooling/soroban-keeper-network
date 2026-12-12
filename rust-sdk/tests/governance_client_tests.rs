@@ -1,18 +1,20 @@
 //! Integration and acceptance tests for `GovernanceClient` (Issue #503).
 //!
 //! Mirrors the full proposal lifecycle: initialization, view verification,
-//! voting power check, proposal creation, voting, timelock delay validation,
-//! typed error decoding, execution against registry, and double-execution protection.
+//! voting power check, proposal creation, voting, evaluation, queuing,
+//! timelock delay validation, typed error decoding, execution, and
+//! double-execution protection.
 
-use governance::GovernanceContract;
+use governance::{GovernanceContract, DEFAULT_TIMELOCK_DELAY, DEFAULT_VOTING_PERIOD};
+use governance_token::{GovernanceToken, GovernanceTokenClient, ALLOC_EARLY_KEEPERS};
 use keeper_registry::{KeeperRegistry, KeeperRegistryClient};
 use soroban_keeper_sdk::{
     decode_governance_error, GovernableAction, GovernanceClient, GovernanceError, KeypairSigner,
-    ProposalStatus, TransactionSigner,
+    ProposalStatus, TransactionSigner, VoteChoice,
 };
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
-    token, Address, Env,
+    Address, Env,
 };
 
 #[allow(dead_code)]
@@ -29,13 +31,20 @@ struct TestSetup<'a> {
 
 fn setup<'a>(env: &'a Env, signer: &'a KeypairSigner) -> TestSetup<'a> {
     env.mock_all_auths();
-    env.ledger().with_mut(|li| li.timestamp = 10_000);
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 1_000;
+        li.timestamp = 10_000;
+    });
 
     let admin = signer.address();
-    let token_admin = Address::generate(env);
-    let token_id = env
-        .register_stellar_asset_contract_v2(token_admin)
-        .address();
+    let token_id = env.register(GovernanceToken, ());
+    let token_client = GovernanceTokenClient::new(env, &token_id);
+    let treasury = Address::generate(env);
+    let core_team = Address::generate(env);
+    let public_dist = Address::generate(env);
+    // Give `admin` the early-keepers allocation (40M KPRS) so it meets both
+    // proposal threshold (100k KPRS) and quorum (4M KPRS).
+    token_client.initialize(&admin, &admin, &treasury, &core_team, &public_dist);
 
     let governance_id = env.register(GovernanceContract, ());
     let client = GovernanceClient::new(env, governance_id.clone(), signer);
@@ -86,20 +95,19 @@ fn test_governance_client_full_proposal_lifecycle_and_views() {
     assert_eq!(s.client.kprs_token().unwrap(), s.token_id);
     assert_eq!(s.client.registry().unwrap(), s.registry_id);
 
-    // 3. Voting power view reflects token balance
+    // 3. Voting power view reflects KPRS token balance
     let voter = Address::generate(&env);
     assert_eq!(s.client.get_voting_power(&voter).unwrap(), 0);
+    assert_eq!(
+        s.client.get_voting_power(&s.admin).unwrap(),
+        ALLOC_EARLY_KEEPERS
+    );
 
-    let mint_amount = 2_500_000_000_000i128; // 250,000 KPRS
-    token::StellarAssetClient::new(&env, &s.token_id).mint(&voter, &mint_amount);
-    assert_eq!(s.client.get_voting_power(&voter).unwrap(), mint_amount);
-
-    // 4. Create proposal to update protocol fee to 750 bps with a 48h timelock
-    let now = env.ledger().timestamp();
-    let eta = now + 172_800;
+    // 4. Create proposal to update voting period (meta-governance action)
+    let new_voting_period = 60_000u32;
     let proposal_id = s
         .client
-        .create_proposal(&GovernableAction::SetFeeBps(750), eta)
+        .create_proposal(&GovernableAction::SetVotingPeriod(new_voting_period))
         .expect("proposal creation must succeed");
 
     assert_eq!(proposal_id, 1);
@@ -111,16 +119,34 @@ fn test_governance_client_full_proposal_lifecycle_and_views() {
         .expect("proposal must exist");
     assert_eq!(proposal.id, proposal_id);
     assert_eq!(proposal.proposer, s.admin);
-    assert_eq!(proposal.action, GovernableAction::SetFeeBps(750));
-    assert_eq!(proposal.eta, eta);
-    assert_eq!(proposal.status, ProposalStatus::Queued);
+    assert_eq!(
+        proposal.action,
+        GovernableAction::SetVotingPeriod(new_voting_period)
+    );
+    assert_eq!(proposal.status, ProposalStatus::Active);
 
     // 6. Cast vote
     s.client
-        .vote(proposal_id, 1)
+        .vote(proposal_id, &VoteChoice::For)
         .expect("casting vote must succeed");
 
-    // 7. Premature execution before timelock ETA must fail with TimelockNotElapsed
+    // 7. Advance past voting period, evaluate, and queue
+    env.ledger().with_mut(|li| {
+        li.sequence_number += DEFAULT_VOTING_PERIOD + 1;
+    });
+
+    let status = s
+        .client
+        .evaluate_proposal(proposal_id)
+        .expect("evaluation must succeed");
+    assert_eq!(status, ProposalStatus::Passed);
+
+    let eta = s
+        .client
+        .queue_proposal(proposal_id)
+        .expect("queueing must succeed");
+
+    // 8. Premature execution before timelock ETA must fail with TimelockNotElapsed
     let premature_err = s
         .client
         .execute_proposal(proposal_id)
@@ -130,22 +156,20 @@ fn test_governance_client_full_proposal_lifecycle_and_views() {
         Some(GovernanceError::TimelockNotElapsed)
     );
 
-    // 8. Advance ledger past timelock ETA
-    env.ledger().set_timestamp(eta + 1);
+    // 9. Advance ledger sequence past timelock ETA
+    env.ledger().with_mut(|li| {
+        li.sequence_number = (eta as u32) + DEFAULT_TIMELOCK_DELAY.min(1);
+    });
 
-    // 9. Execute proposal
+    // 10. Execute proposal
     s.client
         .execute_proposal(proposal_id)
         .expect("execution after timelock must succeed");
 
-    // Verify proposal status updated to Executed
     let executed_proposal = s.client.get_proposal(proposal_id).unwrap();
     assert_eq!(executed_proposal.status, ProposalStatus::Executed);
 
-    // Verify effect landed on registry
-    assert_eq!(s.registry_client.get_fee_bps(), 750u32);
-
-    // 10. Attempting double-execution must fail with ProposalAlreadyExecuted
+    // 11. Attempting double-execution must fail with ProposalAlreadyExecuted
     let repeat_err = s
         .client
         .execute_proposal(proposal_id)

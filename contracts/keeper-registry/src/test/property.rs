@@ -720,24 +720,24 @@ proptest! {
                 let permitted = match call % 7 {
                     // claim_task: Pending->Claimed, Claimed->Claimed (re-claim)
                     0 => matches!(
-                        (from_status, after),
+                        (&from_status, &after),
                         (TaskStatus::Pending, TaskStatus::Claimed)
                             | (TaskStatus::Claimed, TaskStatus::Claimed)
                     ),
                     // execute_task: Claimed->Executed
                     1 => matches!(
-                        (from_status, after),
+                        (&from_status, &after),
                         (TaskStatus::Claimed, TaskStatus::Executed)
                     ),
                     // cancel_task: Pending->Cancelled, Claimed->Cancelled
                     2 => matches!(
-                        (from_status, after),
+                        (&from_status, &after),
                         (TaskStatus::Pending, TaskStatus::Cancelled)
                             | (TaskStatus::Claimed, TaskStatus::Cancelled)
                     ),
                     // expire_task: Pending->Expired, Claimed->Expired
                     3 => matches!(
-                        (from_status, after),
+                        (&from_status, &after),
                         (TaskStatus::Pending, TaskStatus::Expired)
                             | (TaskStatus::Claimed, TaskStatus::Expired)
                     ),
@@ -759,7 +759,7 @@ proptest! {
             } else {
                 // A rejected call must NOT change the task's status.
                 prop_assert_eq!(
-                    after, from_status,
+                    &after, &from_status,
                     "a rejected {:?} call changed the task status: {:?} -> {:?}",
                     call % 7, from_status, after,
                 );
