@@ -36,6 +36,7 @@ pub mod api;
 pub mod backfill;
 pub mod cache;
 pub mod config;
+pub mod event;
 pub mod events;
 pub mod ingest;
 pub mod metrics;

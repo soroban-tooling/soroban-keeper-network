@@ -24,7 +24,6 @@ use axum::http::{header, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::Router;
 use axum::{Extension, Router};
 use utoipa::OpenApi;
 

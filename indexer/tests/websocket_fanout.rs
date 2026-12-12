@@ -16,8 +16,13 @@ use keeper_indexer::store::Store;
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
-/// Number of concurrent subscribers the fan-out test attaches.
-const SUBSCRIBERS: usize = 50;
+/// Number of concurrent subscribers the fan-out test attaches (matches the
+/// per-client WebSocket connection cap since all test sockets share loopback).
+const SUBSCRIBERS: usize = keeper_indexer::api::websocket::MAX_CONNECTIONS_PER_CLIENT;
+
+fn test_account(seed: u8) -> String {
+    stellar_strkey::ed25519::PublicKey([seed; 32]).to_string()
+}
 
 /// Start the API on an ephemeral port, returning its address and the ingestor.
 async fn start_server() -> (String, Ingestor) {
@@ -176,37 +181,42 @@ async fn a_subscription_can_filter_by_event_type() {
 #[tokio::test]
 async fn a_subscription_can_filter_by_address() {
     let (url, ingestor) = start_server().await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(format!("{url}?address=GKEEPER"))
+    let owner = test_account(1);
+    let keeper = test_account(2);
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("{url}?address={keeper}"))
         .await
         .expect("connect");
     await_subscribed(&mut socket).await;
 
     ingestor
         .ingest_batch(&[
-            raw_registered("tx1", 1, "GOWNER"),
-            raw_executed("tx2", 1, "GKEEPER"),
+            raw_registered("tx1", 1, &owner),
+            raw_executed("tx2", 1, &keeper),
         ])
         .await
         .expect("ingest");
 
     let event = next_event(&mut socket).await;
-    assert_eq!(event["payload"]["keeper"], "GKEEPER");
+    assert_eq!(event["payload"]["keeper"], keeper);
 }
 
 #[tokio::test]
 async fn type_and_address_filters_apply_together() {
     let (url, ingestor) = start_server().await;
-    let (mut socket, _) =
-        tokio_tungstenite::connect_async(format!("{url}?event_type=task_executed&address=GKEEPER"))
-            .await
-            .expect("connect");
+    let keeper = test_account(2);
+    let other = test_account(3);
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!(
+        "{url}?event_type=task_executed&address={keeper}"
+    ))
+    .await
+    .expect("connect");
     await_subscribed(&mut socket).await;
 
     ingestor
         .ingest_batch(&[
-            raw_registered("tx1", 1, "GKEEPER"),
-            raw_executed("tx2", 2, "GOTHER"),
-            raw_executed("tx3", 3, "GKEEPER"),
+            raw_registered("tx1", 1, &keeper),
+            raw_executed("tx2", 2, &other),
+            raw_executed("tx3", 3, &keeper),
         ])
         .await
         .expect("ingest");
@@ -273,20 +283,19 @@ async fn replayed_events_are_not_delivered_twice_by_the_live_feed() {
 #[tokio::test]
 async fn an_unknown_event_type_filter_is_refused_with_a_reason() {
     let (url, _ingestor) = start_server().await;
-    let (mut socket, _) = tokio_tungstenite::connect_async(format!("{url}?event_type=nonsense"))
+    let err = tokio_tungstenite::connect_async(format!("{url}?event_type=nonsense"))
         .await
-        .expect("connect");
+        .expect_err("unknown event type must be rejected before upgrade");
 
-    let frame = socket.next().await.expect("frame").expect("no error");
-    let Message::Text(text) = frame else {
-        panic!("expected a text frame");
+    let tokio_tungstenite::tungstenite::Error::Http(resp) = err else {
+        panic!("expected HTTP 400 rejection, got {err:?}");
     };
-    let value: serde_json::Value = serde_json::from_str(&text).expect("json");
-    assert_eq!(value["kind"], "closed");
-    assert!(value["reason"]
-        .as_str()
-        .expect("reason")
-        .contains("unknown event type"));
+    assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
+    let body = String::from_utf8_lossy(resp.body().as_deref().unwrap_or_default());
+    assert!(
+        body.contains("unknown event type"),
+        "expected reason in body, got: {body}"
+    );
 }
 
 #[tokio::test]
