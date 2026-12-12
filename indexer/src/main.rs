@@ -7,18 +7,16 @@
 use anyhow::{Context, Result};
 use keeper_indexer::rpc::HttpClient;
 use keeper_indexer::service::shutdown_signal;
-use keeper_indexer::{Config, LogFormat, Service, Store};
-use keeper_indexer::{Config, Service, Store};
+use keeper_indexer::store::Store;
+use keeper_indexer::{Config, LogFormat, Service};
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_otlp::{SpanExporter, WithExportConfig};
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use tracing::Subscriber;
 use tracing_opentelemetry::OpenTelemetryLayer;
 use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::prelude::*;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::EnvFilter;
 use tracing_subscriber::{EnvFilter, Layer};
 
 /// Build the optional OTLP layer and its provider together. The provider must

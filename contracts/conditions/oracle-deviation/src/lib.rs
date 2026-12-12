@@ -2,7 +2,7 @@
 
 //! Immutable Reflector-backed price-deviation condition.
 
-use keeper_oracle_client::{read_normalized, Asset};
+use oracle_client::{read_normalized, Asset};
 use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Env, U256};
 
 const MIN_MAX_AGE_SECONDS: u64 = 1;
