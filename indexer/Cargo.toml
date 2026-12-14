@@ -36,7 +36,7 @@ opentelemetry-otlp = { version = "0.30", default-features = false, features = ["
 tracing-opentelemetry = { version = "0.31", default-features = false }
 # Matches the soroban-sdk version keeper-registry pins, so both crates decode
 # the same ScVal shapes. `base64` unlocks ScVal::from_xdr_base64.
-stellar-strkey = "0.0.9"
+stellar-strkey = "1.0.1"
 stellar-xdr = { version = "22.1.0", features = ["base64"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 tracing = "0.1"
