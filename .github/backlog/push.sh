@@ -151,7 +151,7 @@ for file in "$ISSUE_DIR"/*.md; do
   if [ -n "$depends_on" ]; then
     IFS=',' read -ra dep_nums <<< "$depends_on"
     for dep_num in "${dep_nums[@]}"; do
-      dep_num="$(echo "$dep_num" | sed 's/^[ \t"]*//; s/[ \t"]*$//')"
+      dep_num="$(echo "$dep_num" | sed 's/^[[:space:]"]*//; s/[[:space:]"]*$//')"
       [ -z "$dep_num" ] && continue
       dep_title="$(title_for_issue_number "$dep_num")"
       [ -n "$dep_title" ] && dep_titles+=("$dep_title")
@@ -192,7 +192,7 @@ for file in "$ISSUE_DIR"/*.md; do
   if [ -n "$labels" ]; then
     IFS=',' read -ra parts <<< "$labels"
     for l in "${parts[@]}"; do
-      l="$(echo "$l" | sed 's/^[ \t"]*//; s/[ \t"]*$//')"
+      l="$(echo "$l" | sed 's/^[[:space:]"]*//; s/[[:space:]"]*$//')"
       [ -n "$l" ] && label_args+=(--label "$l")
     done
   fi
