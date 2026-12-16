@@ -11,7 +11,7 @@ diffable, and reviewable — the same standard we hold code to.
 
 ## How this is organised
 
-Issues are numbered `0001`–`0604` in **delivery order**, not by topic. A lower
+Issues are numbered `0001`–`1104` in **delivery order**, not by topic. A lower
 number means the work is ready to start now; a higher number means it depends on
 something earlier. Each issue file declares which epic it belongs to, so you can
 still read the backlog thematically using the [epic index](#epic-index) below.
@@ -56,6 +56,11 @@ earlier work actually produced.
 | 3 | 0151–0300, 0405–0408 | TypeScript SDK, Rust SDK, event indexer, keeper bot v2 | **Published** |
 | 4 | 0301–0404, 0409–0430 | Staking, slashing, reputation, treasury, governance, task conditions, oracle integration | **Published** |
 | 5 | 0431–0604 | CI/CD, CLI, observability, security and audit readiness, dashboard, examples, documentation | **Published** |
+| 6 | 0605–0724 | Registry & Treasury mainnet bugfixes, Governance & $KPRS critical fixes, Condition contracts & reference verifiers | **Published** |
+| 7 | 0725–0814 | Event Indexer production hardening & full v7 coverage, Keeper Bot v2 consolidation & executors | **Published** |
+| 8 | 0815–0939 | TypeScript SDK v7 & governance parity, Rust SDK RPC transport & signer, CLI mainnet ops, Dashboard mainnet wiring | **Published** |
+| 9 | 0940–1024 | Observability & alerting stack, Mainnet deployment & multisig custody, Contract security audit prep & remediation | **Published** |
+| 10 | 1025–1104 | Testnet dress rehearsals & chaos drills, Mainnet economic modeling & launch readiness, Post-audit docs & launch | **Published** |
 
 "Planned" means the epic scope and issue count are fixed but the issue files
 are not written yet. Waves are written one at a time, deliberately: later
@@ -169,7 +174,22 @@ issue is a better contribution than a PR that satisfies a bad spec.
 | E20 | Documentation & DevRel | 34 | Guides, tutorials, API reference, integration walkthroughs |
 | E21 | CI/CD & Developer Experience | 26 | Pipelines, release automation, local tooling, templates |
 | E22 | Examples & Ecosystem Integrations | 20 | Reference dApps that register tasks against the registry |
-| | **Total** | **600** | |
+| E23 | Registry & Treasury Mainnet Bugfixes & Hardening | 40 | Treasury `distribute_balance`, `extend_deadline` TTLs, CEI/overflow, reputation & slash accounting, two-step admin |
+| E24 | Governance & $KPRS Critical Fixes & Hardening | 40 | Self-transfer mint fix, real `execute_proposal` wiring, snapshot double-vote fix, WASM builds, TTLs, full `GovernableAction` |
+| E25 | Condition Contracts, Oracle Feeds & Reference Verifiers | 40 | `is_met` ABI fixes, `price-threshold` rewrite, Reflector bounds, Ed25519/oracle/state/multisig `IKeeperVerifier` contracts |
+| E26 | Event Indexer Production Hardening & Full v7 Coverage | 45 | Startup panic fix, cursor pagination, RPC resilience, all v5–v7/treasury/governance events, `IDX-SEC-01..03`, Postgres |
+| E27 | Keeper Bot v2 Production Consolidation & Executors | 45 | Merge `bot/*.js` into `src/*.ts`, real `runRound()`, error codes, atomic spend ceiling, real executors, Vault/AWS KMS |
+| E28 | TypeScript SDK v7 Alignment & Governance/Event Parity | 35 | Inverted `VoteType` fix, `withdrawRewards` pending-credit fix, `ReputationRecord`, v7 methods/events, `indexer-client` |
+| E29 | Rust SDK Production RPC Transport, Signer & v7 Parity | 30 | Real HTTP Soroban RPC transport, Ed25519 signer, async sleep, v6/v7 ABI & event parity, full RPC clients |
+| E30 | CLI (`skn`) Mainnet Operations & Hardware/Multisig Custody | 30 | `batch register` ABI fix, `withdraw` fix, missing admin/governance/treasury commands, unsigned XDR & hardware signing |
+| E31 | Operator Dashboard Mainnet Wiring & UX Hardening | 30 | Dynamic `ttlLedgers`, return task ID, remove mock fallbacks, WebSocket cursor & scaling fixes, Staking/Governance UI |
+| E32 | Observability, Alerting, Canary & Monitoring Stack | 30 | Canary signer/task fix, `KeeperRoundsStalled` metric, port alignment, Alertmanager, SLOs, OTLP export, runbooks |
+| E33 | Mainnet Deployment, Multisig Custody & Release Engineering | 30 | Multi-contract deploy pipeline, hardware/multisig signing, reproducible WASM checks, signed npm/crates.io/Docker releases |
+| E34 | Contract Security Audit Preparation & Remediation | 25 | Audit package refresh, multi-contract fuzzing & mutation testing, external audit remediation, bug bounty launch |
+| E35 | Testnet Dress Rehearsals & Chaos / Incident Drills | 30 | Real governance testnet report, full v7 testnet suite, upgrade/rollback & incident drills, backup/restore, 7-day soak |
+| E36 | Mainnet Economic Modeling, Ecosystem Integrations & Launch Readiness | 25 | Mainnet parameter calibration, >=2 independent keepers, dApp examples, `MAINNET_READINESS.md` sign-off |
+| E37 | Post-Audit Mainnet Documentation, Runbooks & Launch Communications | 25 | Mainnet docs & mdBook refresh, runbook sign-offs, WASM verification guide, v1.0.0 changelog & launch retrospective |
+| | **Total** | **1,104** | |
 
 ---
 

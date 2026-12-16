@@ -26,7 +26,7 @@
 set -euo pipefail
 
 FROM=1
-TO=600
+TO=1104
 DRY_RUN=0
 NO_HOLD=0
 REPO="${BACKLOG_REPO:-soroban-tooling/soroban-keeper-network}"
@@ -66,9 +66,9 @@ EXISTING="$(mktemp)"
 OPEN_TITLES="$(mktemp)"
 trap 'rm -f "$EXISTING" "$OPEN_TITLES"' EXIT
 if [ "$DRY_RUN" -eq 0 ]; then
-  gh issue list --repo "$REPO" --state all --limit 1000 --json title \
+  gh issue list --repo "$REPO" --state all --limit 5000 --json title \
     --jq '.[].title' > "$EXISTING"
-  gh issue list --repo "$REPO" --state open --limit 1000 --json title \
+  gh issue list --repo "$REPO" --state open --limit 5000 --json title \
     --jq '.[].title' > "$OPEN_TITLES"
 else
   : > "$EXISTING"
