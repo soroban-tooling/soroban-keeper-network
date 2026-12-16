@@ -107,3 +107,49 @@ This runbook covers the alerts shipped in `ops/prometheus/alerts.yml` (issue #71
 5. Escalate to the on-call operator if two consecutive rounds are missed on testnet.
 
 **Verify.** A new canary task is registered and executed within the target, and the time-to-execution gauge is updated.
+
+## TreasurySweepAnomaly
+
+**Signal.** Treasury balance drops unexpectedly, accrued fee backlog exceeds threshold, or scheduled sweep fails on mainnet.
+
+**Impact.** Protocol fee revenue stalls or treasury funds may be misrouted.
+
+**Read-Only Verification.**
+1. Query treasury balances: `stellar contract invoke --id <TREASURY_CONTRACT_ID> --network mainnet -- get_balance`
+2. Check pending fee backlog: `stellar contract invoke --id <TREASURY_CONTRACT_ID> --network mainnet -- accrued_fees`
+
+**Recovery & Escalation.**
+1. Verify recent `TreasurySweep` events in the indexer API (`/v1/events?topic=TreasurySweep`).
+2. If sweep tx failed due to fee ceiling or RPC timeout, retry via `skn treasury sweep --dry-run` first, then execute.
+3. If an unauthorized recipient or unexpected balance delta is detected, immediately trigger the **multisig emergency pause** (`docs/runbooks/contract-paused.md`) and page the security council.
+
+## GovernanceEmergency
+
+**Signal.** Unexpected admin role change, emergency proposal queued, or rapid timelock execution event on mainnet.
+
+**Impact.** Protocol parameters, upgrade authority, or pause state may be altered.
+
+**Read-Only Verification.**
+1. Inspect active governance proposals: `stellar contract invoke --id <GOVERNANCE_CONTRACT_ID> --network mainnet -- list_proposals`
+2. Verify admin/council signers: `stellar contract invoke --id <GOVERNANCE_CONTRACT_ID> --network mainnet -- get_admins`
+
+**Recovery & Escalation.**
+1. Cross-check the proposal ID and payload hash against the approved multisig governance log.
+2. If the proposal is unauthorized, submit a council veto/cancel transaction before the timelock expires.
+3. Escalate immediately to the 3-of-5 mainnet multisig signers and pause affected contracts if needed.
+
+## CanaryFailureMainnet
+
+**Signal.** Mainnet canary task misses execution deadline or fails end-to-end verification (`soroban_canary_missed_executions_total > 0`).
+
+**Impact.** Loss of live mainnet execution guarantee across keeper bots.
+
+**Read-Only Verification.**
+1. Check RPC health: `curl -s <MAINNET_RPC_URL>/health`
+2. Inspect keeper bot status and XLM fee balance: `skn keeper status --network mainnet`
+
+**Recovery & Escalation.**
+1. Follow `docs/runbooks/rpc-outage.md` if RPC latency/errors are elevated.
+2. Confirm keeper XLM fee balance is above minimum reserve; top up if low.
+3. If two consecutive mainnet canary rounds fail, page the on-call engineer and pause automated batch sweeps until liveness is restored.
+
