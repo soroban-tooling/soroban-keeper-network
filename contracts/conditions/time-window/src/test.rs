@@ -5,7 +5,11 @@
 //! before the window, inside it, after it, at `start` (inclusive), and at
 //! `end` (exclusive).
 
-use soroban_sdk::{testutils::Ledger as _, Env};
+use keeper_registry::{KeeperError, KeeperRegistry, KeeperRegistryClient, TaskStatus, TaskType};
+use soroban_sdk::{
+    testutils::{Address as _, Ledger as _},
+    token, Address, Bytes, Env,
+};
 
 use crate::{ConditionError, TimeWindowCondition, TimeWindowConditionClient};
 
@@ -20,7 +24,7 @@ fn env_at(now: u64) -> Env {
 
 /// Registers the contract, calls `initialize(start, end)`, and returns the
 /// client.  Panics if `initialize` returns an error (test setup failure).
-fn setup(env: &Env, start: u64, end: u64) -> TimeWindowConditionClient {
+fn setup(env: &Env, start: u64, end: u64) -> TimeWindowConditionClient<'_> {
     let id = env.register(TimeWindowCondition, ());
     let client = TimeWindowConditionClient::new(env, &id);
     client.initialize(&start, &end);
@@ -36,7 +40,7 @@ fn test_check_inside_window() {
     let end = 2_000u64;
     let env = env_at(start + 1); // now = 1_001
     let client = setup(&env, start, end);
-    assert!(client.check(&0u64));
+    assert!(client.is_met(&0u64));
 }
 
 #[test]
@@ -46,7 +50,7 @@ fn test_check_before_window() {
     let end = 2_000u64;
     let env = env_at(start - 1); // now = 999
     let client = setup(&env, start, end);
-    assert!(!client.check(&0u64));
+    assert!(!client.is_met(&0u64));
 }
 
 #[test]
@@ -56,7 +60,7 @@ fn test_check_after_window() {
     let end = 2_000u64;
     let env = env_at(end + 1); // now = 2_001
     let client = setup(&env, start, end);
-    assert!(!client.check(&0u64));
+    assert!(!client.is_met(&0u64));
 }
 
 // ─── check: exact boundaries ─────────────────────────────────────────────
@@ -69,7 +73,7 @@ fn test_check_at_start_boundary() {
     let env = env_at(start);
     let client = setup(&env, start, end);
     assert!(
-        client.check(&0u64),
+        client.is_met(&0u64),
         "start boundary is inclusive: now == start should return true"
     );
 }
@@ -82,7 +86,7 @@ fn test_check_at_end_boundary() {
     let env = env_at(end);
     let client = setup(&env, start, end);
     assert!(
-        !client.check(&0u64),
+        !client.is_met(&0u64),
         "end boundary is exclusive: now == end should return false"
     );
 }
@@ -96,7 +100,7 @@ fn test_check_before_initialize() {
     let id = env.register(TimeWindowCondition, ());
     let client = TimeWindowConditionClient::new(&env, &id);
     assert!(
-        !client.check(&0u64),
+        !client.is_met(&0u64),
         "check on an uninitialized contract must return false"
     );
 }
@@ -145,7 +149,67 @@ fn test_initialize_already_initialized() {
     // configuration must be unchanged — still the original window
     env.ledger().with_mut(|li| li.timestamp = 1_500);
     assert!(
-        client.check(&0u64),
+        client.is_met(&0u64),
         "original window must still be in effect after rejected re-init"
     );
+}
+
+fn setup_registry_with_condition<'a>(
+    env: &'a Env,
+    condition: &Address,
+) -> (KeeperRegistryClient<'a>, u64) {
+    env.mock_all_auths();
+    let admin = Address::generate(env);
+    let token_admin = Address::generate(env);
+    let token_id = env
+        .register_stellar_asset_contract_v2(token_admin)
+        .address();
+    token::StellarAssetClient::new(env, &token_id).mint(&admin, &10_000_000i128);
+
+    let registry_id = env.register(KeeperRegistry, ());
+    let registry = KeeperRegistryClient::new(env, &registry_id);
+    registry.initialize(&admin, &token_id, &300u32);
+
+    let deadline = env.ledger().timestamp() + 3_600;
+    let task_id = registry.register_task(
+        &admin,
+        &TaskType::Liquidation,
+        &Bytes::from_slice(env, b"time-window"),
+        &1_000_000i128,
+        &deadline,
+        &18_000u32,
+        &120u32,
+        &None,
+        &Some(condition.clone()),
+    );
+    (registry, task_id)
+}
+
+#[test]
+fn test_keeper_registry_claim_task_succeeds_inside_window() {
+    let env = env_at(1_500);
+    let condition_id = env.register(TimeWindowCondition, ());
+    let condition = TimeWindowConditionClient::new(&env, &condition_id);
+    condition.initialize(&1_000u64, &2_000u64);
+
+    let (registry, task_id) = setup_registry_with_condition(&env, &condition_id);
+    let keeper = Address::generate(&env);
+    registry.claim_task(&keeper, &task_id);
+    assert_eq!(registry.get_task(&task_id).status, TaskStatus::Claimed);
+}
+
+#[test]
+fn test_keeper_registry_claim_task_rejected_outside_window() {
+    let env = env_at(500);
+    let condition_id = env.register(TimeWindowCondition, ());
+    let condition = TimeWindowConditionClient::new(&env, &condition_id);
+    condition.initialize(&1_000u64, &2_000u64);
+
+    let (registry, task_id) = setup_registry_with_condition(&env, &condition_id);
+    let keeper = Address::generate(&env);
+    assert_eq!(
+        registry.try_claim_task(&keeper, &task_id),
+        Err(Ok(KeeperError::ConditionNotMet))
+    );
+    assert_eq!(registry.get_task(&task_id).status, TaskStatus::Pending);
 }

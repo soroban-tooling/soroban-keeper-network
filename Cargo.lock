@@ -3535,6 +3535,7 @@ dependencies = [
 name = "time-window-condition"
 version = "0.1.0"
 dependencies = [
+ "keeper-registry",
  "soroban-sdk",
 ]
 
