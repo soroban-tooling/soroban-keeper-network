@@ -19,7 +19,6 @@ testutils = ["soroban-sdk/testutils"]
 [dependencies]
 keeper-registry = { path = "../../keeper-registry", features = ["testutils"] }
 soroban-sdk = { version = "22.0.1", features = ["testutils"] }
-soroban-token-sdk = { version = "22.0.1" }
 
 [dev-dependencies]
 # For self-tests only
