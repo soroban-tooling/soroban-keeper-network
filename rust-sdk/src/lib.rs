@@ -64,5 +64,6 @@ pub use stream::{
 };
 pub use treasury_client::{Recipient, TreasuryClient};
 pub use types::{
-    BatchTaskParams, PendingCredit, SlashRecord, Task, TaskStatus, TaskType, UnbondRequest,
+    BatchTaskParams, PendingCredit, ReputationRecord, SlashRecord, Task, TaskStatus, TaskType,
+    UnbondRequest,
 };
