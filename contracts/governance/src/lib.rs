@@ -150,8 +150,20 @@ impl GovernanceContract {
             return Err(GovernanceError::AlreadyInitialized);
         }
 
-        let token_client = governance_token::GovernanceTokenClient::new(&env, &kprs_token);
-        let total_supply = token_client.total_supply();
+        admin.require_auth();
+
+        if kprs_token == registry {
+            return Err(GovernanceError::InvalidParameterValue);
+        }
+
+        let total_supply = match env.try_invoke_contract::<i128, soroban_sdk::Error>(
+            &kprs_token,
+            &Symbol::new(&env, "total_supply"),
+            soroban_sdk::Vec::<Val>::new(&env),
+        ) {
+            Ok(Ok(supply)) if supply > 0 => supply,
+            _ => return Err(GovernanceError::InvalidParameterValue),
+        };
 
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage()

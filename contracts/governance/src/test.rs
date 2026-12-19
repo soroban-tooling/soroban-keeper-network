@@ -1279,3 +1279,96 @@ fn test_admin_migration_dual_auth_enforcement() {
     client.accept_admin(&original_admin, &registry_id);
     assert_eq!(registry_client.admin(), Some(governance_id));
 }
+
+mod zero_supply_token {
+    use super::*;
+
+    #[contract]
+    pub struct ZeroSupplyToken;
+
+    #[contractimpl]
+    impl ZeroSupplyToken {
+        pub fn total_supply(_env: Env) -> i128 {
+            0
+        }
+    }
+}
+use zero_supply_token::ZeroSupplyToken;
+
+mod positive_supply_token {
+    use super::*;
+
+    #[contract]
+    pub struct PositiveSupplyToken;
+
+    #[contractimpl]
+    impl PositiveSupplyToken {
+        pub fn total_supply(_env: Env) -> i128 {
+            1_000
+        }
+    }
+}
+use positive_supply_token::PositiveSupplyToken;
+
+#[test]
+fn test_initialize_rejects_token_equal_registry() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let token_id = env.register(PositiveSupplyToken, ());
+    let governance_id = env.register(GovernanceContract, ());
+    let client = GovernanceContractClient::new(&env, &governance_id);
+
+    let res = client.try_initialize(&admin, &token_id, &token_id);
+    assert_eq!(res, Err(Ok(GovernanceError::InvalidParameterValue)));
+}
+
+#[test]
+fn test_initialize_rejects_zero_supply_token() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let token_id = env.register(ZeroSupplyToken, ());
+    let registry_id = Address::generate(&env);
+    let governance_id = env.register(GovernanceContract, ());
+    let client = GovernanceContractClient::new(&env, &governance_id);
+
+    let res = client.try_initialize(&admin, &token_id, &registry_id);
+    assert_eq!(res, Err(Ok(GovernanceError::InvalidParameterValue)));
+}
+
+#[test]
+fn test_initialize_rejects_non_contract_token() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let token_id = Address::generate(&env);
+    let registry_id = Address::generate(&env);
+    let governance_id = env.register(GovernanceContract, ());
+    let client = GovernanceContractClient::new(&env, &governance_id);
+
+    let res = client.try_initialize(&admin, &token_id, &registry_id);
+    assert_eq!(res, Err(Ok(GovernanceError::InvalidParameterValue)));
+}
+
+#[test]
+fn test_initialize_requires_admin_auth_without_mock_all_auths() {
+    let env = Env::default();
+
+    let admin = Address::generate(&env);
+    let token_id = env.register(PositiveSupplyToken, ());
+    let registry_id = Address::generate(&env);
+    let governance_id = env.register(GovernanceContract, ());
+    let client = GovernanceContractClient::new(&env, &governance_id);
+
+    let res = client.try_initialize(&admin, &token_id, &registry_id);
+    assert!(res.is_err());
+
+    let initialized = env.as_contract(&governance_id, || {
+        env.storage().instance().has(&DataKey::Initialized)
+    });
+    assert!(!initialized);
+}
