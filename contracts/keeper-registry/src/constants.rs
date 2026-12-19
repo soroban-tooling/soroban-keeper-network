@@ -24,6 +24,19 @@ pub(crate) const MAX_LOCK_LEDGERS: u32 = 17_280; // ~1 day
 /// (and its escrowed reward) becoming inaccessible before a keeper can act.
 pub(crate) const MIN_TTL_LEDGERS: u32 = 1_000; // ~83 minutes
 
+/// Bounded audit window retained for a task once it reaches a terminal state
+/// (`Executed`, `Cancelled`, or `Expired`).
+///
+/// Terminal tasks are immutable history: nothing reads them back during the
+/// lifecycle, and the registry has no unbounded list of old tasks. Renewing
+/// `task.ttl_ledgers` on every terminal transition only burns ledger-write
+/// budget keeping dead state alive for up to the caller's chosen TTL. The
+/// terminal path instead tops an entry up to this short window (~83 minutes)
+/// when it is nearly archived, long enough for an indexer to observe the
+/// final event and for a short post-mortem read, without paying for the full
+/// task TTL again.
+pub(crate) const TERMINAL_TASK_TTL_LEDGERS: u32 = 1_000; // ~83 minutes
+
 // ─────────────────────────────────────────────────────────────────────────────
 // TTL constants
 // ─────────────────────────────────────────────────────────────────────────────
