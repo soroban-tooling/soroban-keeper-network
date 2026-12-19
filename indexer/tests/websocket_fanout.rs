@@ -37,6 +37,7 @@ async fn start_server() -> (String, Ingestor) {
         ),
         10_000,
         10_000,
+        &[],
     );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
