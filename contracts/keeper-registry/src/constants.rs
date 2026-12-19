@@ -90,7 +90,12 @@ pub(crate) const KEEPER_BALANCE_BUMP_THRESHOLD: u32 = 50_000;
 /// - `7` — bounded execution-dispute credits (issue #738):
 ///   [`MAX_PENDING_CREDITS`], the `max_pending_credits` view, and the
 ///   `TooManyPendingCredits` error. No existing entry point signature changed.
-pub const VERSION: u32 = 7;
+/// - `8` — bounded aggregate batch calldata (issue #1012):
+///   [`MAX_BATCH_CALLDATA_BYTES`]; `batch_register_tasks` now rejects a batch
+///   whose entries sum to more than that ceiling with
+///   [`KeeperError::CalldataTooLarge`]. No existing entry point signature
+///   changed.
+pub const VERSION: u32 = 8;
 
 /// Maximum `calldata` length, in bytes. Sized to hold an encoded contract
 /// call — a target address, a function symbol, and a handful of scalar or
@@ -144,6 +149,19 @@ pub const MAX_BATCH_READ: u32 = 50;
 /// packs both large payloads and many entries can still exhaust the budget
 /// below this cap. See `docs/BATCH_OPERATIONS.md` §4.
 pub const MAX_BATCH_SIZE: u32 = 50;
+
+/// Maximum aggregate `calldata` bytes accepted across all entries of one
+/// [`KeeperRegistry::batch_register_tasks`] call.
+///
+/// Entry count alone is not enough: [`MAX_BATCH_SIZE`] entries each carrying
+/// the per-task maximum [`MAX_CALLDATA_LEN`] (1 KiB) would put 50 KiB of raw
+/// payload in a single transaction, on top of every `Task` struct's metadata,
+/// the per-entry token transfer, and the per-entry event. Soroban caps a
+/// transaction's total ledger write bytes (100 KiB on mainnet by default), so
+/// the 50 KiB worst case leaves little room for that overhead. 32 KiB keeps a
+/// maximum-size batch comfortably inside the write budget while still allowing
+/// 32 maximum-size payloads, or 50 entries averaging ~655 bytes each.
+pub const MAX_BATCH_CALLDATA_BYTES: u32 = 32 * 1024;
 
 /// Ledgers close roughly every 5 seconds on Stellar. Used only to sanity-check
 /// that a task's storage outlives its deadline; a conservative estimate is

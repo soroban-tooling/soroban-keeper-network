@@ -7,8 +7,8 @@ use soroban_sdk::{testutils::Address as _, token, Address, Bytes, Env, Vec};
 
 use super::common::*;
 use crate::{
-    split_reward, BatchTaskParams, KeeperError, TaskStatus, TaskType, MAX_BATCH_SIZE,
-    MAX_CALLDATA_LEN, MAX_LOCK_LEDGERS, MIN_LOCK_LEDGERS, MIN_TTL_LEDGERS,
+    split_reward, BatchTaskParams, KeeperError, TaskStatus, TaskType, MAX_BATCH_CALLDATA_BYTES,
+    MAX_BATCH_SIZE, MAX_CALLDATA_LEN, MAX_LOCK_LEDGERS, MIN_LOCK_LEDGERS, MIN_TTL_LEDGERS,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -41,6 +41,23 @@ fn batch_of(env: &Env, n: u32, reward: i128) -> Vec<BatchTaskParams> {
         v.push_back(batch_entry(env, reward));
     }
     v
+}
+
+/// A batch whose entries sum to exactly `total_bytes` of calldata, split into
+/// the largest per-entry chunks the per-task limit allows.
+fn batch_with_total_calldata(env: &Env, total_bytes: u32, reward: i128) -> Vec<BatchTaskParams> {
+    let mut tasks = Vec::new(env);
+    let mut remaining = total_bytes;
+    while remaining > 0 {
+        let chunk = remaining.min(MAX_CALLDATA_LEN);
+        let bytes = std::vec![0u8; chunk as usize];
+        tasks.push_back(BatchTaskParams {
+            calldata: Bytes::from_slice(env, &bytes),
+            ..batch_entry(env, reward)
+        });
+        remaining -= chunk;
+    }
+    tasks
 }
 
 #[test]
@@ -346,4 +363,61 @@ fn test_batch_register_tasks_are_all_owned_by_the_authorizing_owner() {
         s.registry.try_cancel_task(&other, &ids.get(0).unwrap()),
         Err(Ok(KeeperError::NotTaskOwner))
     );
+}
+
+/// The aggregate calldata ceiling is inclusive: a batch whose entries sum to
+/// exactly `MAX_BATCH_CALLDATA_BYTES` still registers.
+#[test]
+fn test_batch_register_accepts_aggregate_calldata_at_the_ceiling() {
+    let s = setup();
+    let token = token::Client::new(&s.env, &s.token_id);
+    let tasks = batch_with_total_calldata(&s.env, MAX_BATCH_CALLDATA_BYTES, 100_000i128);
+    let entries = tasks.len();
+    let ceiling = (entries as i128) * 100_000i128;
+
+    let ids = s.registry.batch_register_tasks(&s.admin, &tasks, &ceiling);
+
+    assert_eq!(ids.len(), entries);
+    assert_eq!(token.balance(&s.registry.address), ceiling);
+    assert_eq!(s.registry.task_count(), entries as u64);
+}
+
+/// One byte above the aggregate ceiling is rejected before any token moves,
+/// even though every entry is individually within `MAX_CALLDATA_LEN` and the
+/// entry count is within `MAX_BATCH_SIZE`.
+#[test]
+fn test_batch_register_rejects_aggregate_calldata_over_the_ceiling() {
+    let s = setup();
+    let token = token::Client::new(&s.env, &s.token_id);
+    let owner_balance = token.balance(&s.admin);
+    let tasks = batch_with_total_calldata(&s.env, MAX_BATCH_CALLDATA_BYTES + 1, 100_000i128);
+    let entries = tasks.len();
+    let ceiling = (entries as i128) * 100_000i128;
+
+    assert_eq!(
+        s.registry
+            .try_batch_register_tasks(&s.admin, &tasks, &ceiling),
+        Err(Ok(KeeperError::CalldataTooLarge))
+    );
+    assert_eq!(token.balance(&s.admin), owner_balance);
+    assert_eq!(token.balance(&s.registry.address), 0i128);
+    assert_eq!(s.registry.task_count(), 0);
+}
+
+/// A full `MAX_BATCH_SIZE` batch of maximum-sized payloads (50 KiB, the shape
+/// that motivated the aggregate ceiling) is rejected rather than accepted.
+#[test]
+fn test_batch_register_rejects_full_batch_of_max_calldata() {
+    let s = setup();
+    let token = token::Client::new(&s.env, &s.token_id);
+    let tasks = batch_with_total_calldata(&s.env, MAX_BATCH_SIZE * MAX_CALLDATA_LEN, 1_000_000i128);
+    let ceiling = (tasks.len() as i128) * 1_000_000i128;
+
+    assert_eq!(
+        s.registry
+            .try_batch_register_tasks(&s.admin, &tasks, &ceiling),
+        Err(Ok(KeeperError::CalldataTooLarge))
+    );
+    assert_eq!(token.balance(&s.registry.address), 0i128);
+    assert_eq!(s.registry.task_count(), 0);
 }

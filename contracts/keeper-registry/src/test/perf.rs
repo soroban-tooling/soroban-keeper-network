@@ -1,11 +1,15 @@
 //! CPU-instruction regression ceilings.
 
+// This module only compiles under cfg(test), where std is always linked.
+extern crate std;
+
 use soroban_sdk::{
     testutils::{Address as _, Ledger as _},
-    Address, Bytes,
+    Address, Bytes, Env, Vec,
 };
 
 use super::common::*;
+use crate::{BatchTaskParams, TaskType, MAX_BATCH_CALLDATA_BYTES, MAX_CALLDATA_LEN};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CPU-instruction regression ceilings — issue 0107. `claim_task` and
@@ -162,5 +166,65 @@ fn test_slash_cpu_instructions_within_ceiling() {
         consumed < SLASH_CPU_INSN_CEILING,
         "slash consumed {consumed} CPU instructions, exceeding the regression \
          ceiling of {SLASH_CPU_INSN_CEILING}"
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Issue #1012 — worst-case batch_register_tasks resource usage at the
+// aggregate calldata ceiling. 32 entries × 1024 bytes = MAX_BATCH_CALLDATA_BYTES
+// (32768), the largest single transaction the aggregate bound admits. The test
+// logs the measured CPU and memory so the ceilings can be revisited if the host
+// cost model changes.
+// ─────────────────────────────────────────────────────────────────────────────
+const BATCH_REGISTER_CPU_INSN_CEILING: u64 = 20_000_000;
+const BATCH_REGISTER_MEMORY_BYTES_CEILING: u64 = 4_000_000;
+
+fn worst_case_batch(env: &Env) -> Vec<BatchTaskParams> {
+    let entries = MAX_BATCH_CALLDATA_BYTES / MAX_CALLDATA_LEN;
+    let payload = std::vec![0u8; MAX_CALLDATA_LEN as usize];
+    let mut tasks = Vec::new(env);
+    for _ in 0..entries {
+        tasks.push_back(BatchTaskParams {
+            task_type: TaskType::Liquidation,
+            calldata: Bytes::from_slice(env, &payload),
+            reward: 100_000i128,
+            deadline: env.ledger().timestamp() + 3_600,
+            ttl_ledgers: DEFAULT_TTL_LEDGERS,
+            lock_ledgers: 120,
+            verifier: None,
+            condition: None,
+        });
+    }
+    tasks
+}
+
+#[test]
+fn test_batch_register_cpu_and_memory_at_aggregate_calldata_ceiling() {
+    let s = setup();
+    let tasks = worst_case_batch(&s.env);
+    let entries = tasks.len();
+    let ceiling = (entries as i128) * 100_000i128;
+
+    s.env.cost_estimate().budget().reset_default();
+    let ids = s.registry.batch_register_tasks(&s.admin, &tasks, &ceiling);
+    assert_eq!(ids.len(), entries);
+
+    let budget = s.env.cost_estimate().budget();
+    let cpu = budget.cpu_instruction_cost();
+    let memory = budget.memory_bytes_cost();
+    std::println!(
+        "worst-case batch_register_tasks ({entries} entries, {MAX_BATCH_CALLDATA_BYTES} calldata bytes): \
+         {cpu} CPU instructions, {memory} memory bytes"
+    );
+
+    assert!(
+        cpu < BATCH_REGISTER_CPU_INSN_CEILING,
+        "batch_register_tasks consumed {cpu} CPU instructions, exceeding the regression \
+         ceiling of {BATCH_REGISTER_CPU_INSN_CEILING}"
+    );
+    assert!(
+        memory < BATCH_REGISTER_MEMORY_BYTES_CEILING,
+        "batch_register_tasks consumed {memory} memory bytes, exceeding the regression \
+         ceiling of {BATCH_REGISTER_MEMORY_BYTES_CEILING}"
     );
 }
