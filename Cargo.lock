@@ -1582,7 +1582,6 @@ version = "0.1.0"
 dependencies = [
  "keeper-registry",
  "soroban-sdk",
- "soroban-token-sdk",
 ]
 
 [[package]]
@@ -3088,15 +3087,6 @@ dependencies = [
  "stellar-xdr",
  "syn 2.0.118",
  "thiserror 1.0.69",
-]
-
-[[package]]
-name = "soroban-token-sdk"
-version = "22.0.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0beb76f6bf6871287c688bfb0e5f24c19448e46c7bb2b6b596f7baf0455bdb69"
-dependencies = [
- "soroban-sdk",
 ]
 
 [[package]]
