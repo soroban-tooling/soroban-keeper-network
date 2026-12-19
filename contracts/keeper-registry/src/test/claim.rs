@@ -429,3 +429,23 @@ fn test_expire_executed_task_fails() {
         Err(Ok(KeeperError::InvalidTaskStatus))
     );
 }
+
+#[test]
+fn test_is_claimable_tracks_pause_state() {
+    let s = setup();
+    let id = register_default_task(&s);
+    let keeper = Address::generate(&s.env);
+    assert!(s.registry.is_claimable(&id));
+
+    s.registry.pause(&s.admin);
+    assert!(s.registry.is_paused());
+    assert!(!s.registry.is_claimable(&id));
+    assert_eq!(
+        s.registry.try_claim_task(&keeper, &id),
+        Err(Ok(KeeperError::ContractPaused))
+    );
+
+    s.registry.unpause(&s.admin);
+    assert!(!s.registry.is_paused());
+    assert!(s.registry.is_claimable(&id));
+}
