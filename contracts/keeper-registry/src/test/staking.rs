@@ -9,7 +9,8 @@ use soroban_sdk::{
 
 use super::common::*;
 use crate::{
-    KeeperError, MAX_EXECUTION_DISPUTE_WINDOW_LEDGERS, MAX_PENDING_CREDITS, UNBOND_DELAY_LEDGERS,
+    DataKey, KeeperError, MAX_EXECUTION_DISPUTE_WINDOW_LEDGERS, MAX_PENDING_CREDITS,
+    UNBOND_DELAY_LEDGERS,
 };
 
 fn stake(s: &TestSetup, keeper: &Address, amount: i128) {
@@ -122,6 +123,15 @@ fn staked_keeper(s: &TestSetup, amount: i128) -> Address {
     keeper
 }
 
+fn has_stake_entry(s: &TestSetup, keeper: &Address) -> bool {
+    s.env.as_contract(&s.registry.address, || {
+        s.env
+            .storage()
+            .persistent()
+            .has(&DataKey::KeeperStake(keeper.clone()))
+    })
+}
+
 #[test]
 fn test_initiate_unbond_reduces_effective_stake_immediately() {
     let s = setup();
@@ -132,9 +142,21 @@ fn test_initiate_unbond_reduces_effective_stake_immediately() {
     // The unbonding amount leaves the effective (claim-gating) stake right
     // away, well before the unbonding delay elapses.
     assert_eq!(s.registry.keeper_stake(&keeper), 300_000i128);
+    assert!(has_stake_entry(&s, &keeper));
 
     let pending = s.registry.pending_unbond(&keeper).unwrap();
     assert_eq!(pending.amount, 200_000i128);
+}
+
+#[test]
+fn test_full_unbond_removes_stake_entry() {
+    let s = setup();
+    let keeper = staked_keeper(&s, 500_000);
+
+    s.registry.initiate_unbond(&keeper, &500_000i128);
+
+    assert_eq!(s.registry.keeper_stake(&keeper), 0i128);
+    assert!(!has_stake_entry(&s, &keeper));
 }
 
 #[test]
@@ -217,8 +239,28 @@ fn test_slash_reduces_stake_and_pays_treasury() {
         .slash(&s.admin, &keeper, &200, &symbol_short!("fraud"), &treasury);
 
     assert_eq!(s.registry.keeper_stake(&keeper), 800);
+    assert!(has_stake_entry(&s, &keeper));
     assert_eq!(token.balance(&treasury), 200);
     assert!(s.registry.get_slash(&slash_id).is_some());
+}
+
+#[test]
+fn test_full_slash_removes_stake_entry() {
+    let s = setup();
+    let keeper = staked_keeper(&s, 1_000);
+    let treasury = Address::generate(&s.env);
+
+    let slash_id = s.registry.slash(
+        &s.admin,
+        &keeper,
+        &1_000,
+        &symbol_short!("fraud"),
+        &treasury,
+    );
+
+    assert!(s.registry.get_slash(&slash_id).is_some());
+    assert_eq!(s.registry.keeper_stake(&keeper), 0i128);
+    assert!(!has_stake_entry(&s, &keeper));
 }
 
 #[test]
