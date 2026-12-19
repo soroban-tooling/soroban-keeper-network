@@ -173,6 +173,60 @@ impl KeeperRegistry {
         emit_admin_transferred(&e, &admin, &new_admin);
         Ok(())
     }
+
+    // ── two-step admin transfer ───────────────────────────────────────────────
+    //
+    // A DAO or multisig cannot always gather the current and incoming admin's
+    // signatures in one transaction. propose_admin records the successor,
+    // accept_admin moves the role once the successor authorizes, and
+    // cancel_admin_transfer lets the current admin withdraw a stale proposal.
+
+    pub fn propose_admin(
+        e: Env,
+        admin: Address,
+        pending_admin: Address,
+    ) -> Result<(), KeeperError> {
+        require_admin(&e, &admin)?;
+        bump_instance(&e);
+        e.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &pending_admin);
+        emit_admin_transfer_proposed(&e, &admin, &pending_admin);
+        Ok(())
+    }
+
+    pub fn accept_admin(e: Env, pending_admin: Address) -> Result<(), KeeperError> {
+        let pending: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(KeeperError::Unauthorized)?;
+        if pending != pending_admin {
+            return Err(KeeperError::Unauthorized);
+        }
+        pending_admin.require_auth();
+        let old_admin: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(KeeperError::NotInitialized)?;
+        bump_instance(&e);
+        e.storage().instance().set(&DataKey::Admin, &pending_admin);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+        emit_admin_transferred(&e, &old_admin, &pending_admin);
+        Ok(())
+    }
+
+    pub fn cancel_admin_transfer(e: Env, admin: Address) -> Result<(), KeeperError> {
+        require_admin(&e, &admin)?;
+        let pending: Option<Address> = e.storage().instance().get(&DataKey::PendingAdmin);
+        bump_instance(&e);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+        if let Some(pending_admin) = pending {
+            emit_admin_transfer_cancelled(&e, &admin, &pending_admin);
+        }
+        Ok(())
+    }
     // ── upgrade ───────────────────────────────────────────────────────────────
     //
     // Admin swaps the contract WASM for a new hash (already installed on-chain).
