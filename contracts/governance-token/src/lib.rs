@@ -288,9 +288,11 @@ impl GovernanceToken {
             return Err(TokenError::InsufficientBalance);
         }
 
-        let to_balance = Self::balance(env.clone(), to.clone());
-        Self::set_balance(&env, &from, from_balance - amount);
-        Self::set_balance(&env, &to, to_balance + amount);
+        if from != to {
+            let to_balance = Self::balance(env.clone(), to.clone());
+            Self::set_balance(&env, &from, from_balance - amount);
+            Self::set_balance(&env, &to, to_balance + amount);
+        }
 
         env.events()
             .publish((Symbol::new(&env, "transfer"), from, to), amount);
@@ -327,9 +329,11 @@ impl GovernanceToken {
             return Err(TokenError::InsufficientBalance);
         }
 
-        let to_balance = Self::balance(env.clone(), to.clone());
-        Self::set_balance(&env, &from, from_balance - amount);
-        Self::set_balance(&env, &to, to_balance + amount);
+        if from != to {
+            let to_balance = Self::balance(env.clone(), to.clone());
+            Self::set_balance(&env, &from, from_balance - amount);
+            Self::set_balance(&env, &to, to_balance + amount);
+        }
 
         // Deduct allowance
         let key = DataKey::Allowance(AllowanceDataKey {
