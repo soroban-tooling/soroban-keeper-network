@@ -9,7 +9,7 @@ use soroban_sdk::{
 use keeper_treasury::{Treasury, TreasuryClient};
 
 use super::common::*;
-use crate::{split_reward, KeeperError, TaskStatus};
+use crate::{split_reward, DataKey, KeeperError, TaskStatus};
 
 // ─────────────────────────────────────────────────────────────────────────────
 // withdraw_rewards / sweep_fees
@@ -27,6 +27,13 @@ fn test_withdraw_transfers_balance_and_zeroes_it() {
     assert_eq!(withdrawn, 970_000i128);
     assert_eq!(token.balance(&keeper), 970_000i128);
     assert_eq!(s.registry.keeper_balance(&keeper), 0i128);
+    s.env.as_contract(&s.registry.address, || {
+        assert!(!s
+            .env
+            .storage()
+            .persistent()
+            .has(&DataKey::KeeperReward(keeper.clone())));
+    });
 }
 
 /// The design credits keepers to an internal balance so they can execute

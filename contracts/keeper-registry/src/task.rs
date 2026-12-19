@@ -558,8 +558,9 @@ impl KeeperRegistry {
         }
 
         bump_instance(&e);
-        // Effects before interaction.
-        e.storage().persistent().set(&key, &0i128);
+        // Effects before interaction. Remove the entry rather than storing 0
+        // so a fully withdrawn keeper does not retain an empty persistent slot.
+        e.storage().persistent().remove(&key);
         reward_token(&e)?.transfer(&e.current_contract_address(), &keeper, &balance);
 
         emit_rewards_withdrawn(&e, &keeper, balance);
