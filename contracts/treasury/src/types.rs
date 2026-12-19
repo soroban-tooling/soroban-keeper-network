@@ -24,7 +24,7 @@ pub enum DataKey {
     /// remainder unaccounted for.
     RecipientShares(Address),
     /// A recipient's withdrawable balance, credited by `distribute` and
-    /// zeroed by `withdraw`.
+    /// removed by `withdraw` once paid out.
     RecipientBalance(Address),
     /// Lifetime total ever credited to this recipient. Unlike
     /// `RecipientBalance`, this never decreases — it is the "total ever

@@ -4,7 +4,25 @@ use soroban_sdk::testutils::Address as _;
 use soroban_sdk::Address;
 
 use super::common::*;
-use crate::TreasuryError;
+use crate::{DataKey, TreasuryError};
+
+fn has_shares_entry(s: &TestSetup, recipient: &Address) -> bool {
+    s.env.as_contract(&s.treasury.address, || {
+        s.env
+            .storage()
+            .persistent()
+            .has(&DataKey::RecipientShares(recipient.clone()))
+    })
+}
+
+fn has_balance_entry(s: &TestSetup, recipient: &Address) -> bool {
+    s.env.as_contract(&s.treasury.address, || {
+        s.env
+            .storage()
+            .persistent()
+            .has(&DataKey::RecipientBalance(recipient.clone()))
+    })
+}
 
 #[test]
 fn test_add_recipient() {
@@ -85,6 +103,41 @@ fn test_remove_recipient() {
 
     assert_eq!(s.treasury.recipients().len(), 0);
     assert_eq!(s.treasury.recipient_shares(&r), 0u32);
+    assert!(!has_shares_entry(&s, &r));
+}
+
+#[test]
+fn test_remove_recipient_keeps_balance_and_lifetime_total() {
+    let s = setup();
+    let r = Address::generate(&s.env);
+    s.treasury.add_recipient(&s.admin, &r, &10_000u32);
+    s.treasury.distribute(&s.admin, &1_000_000i128);
+
+    assert!(has_balance_entry(&s, &r));
+    s.treasury.remove_recipient(&s.admin, &r);
+
+    assert!(!has_shares_entry(&s, &r));
+    assert_eq!(s.treasury.recipient_shares(&r), 0u32);
+    assert_eq!(s.treasury.recipient_balance(&r), 1_000_000i128);
+    assert_eq!(s.treasury.recipient_total_received(&r), 1_000_000i128);
+    assert_eq!(s.treasury.withdraw(&r), 1_000_000i128);
+    assert_eq!(s.treasury.recipient_total_received(&r), 1_000_000i128);
+}
+
+#[test]
+fn test_withdraw_removes_balance_entry_and_view_returns_zero() {
+    let s = setup();
+    let r = Address::generate(&s.env);
+    s.treasury.add_recipient(&s.admin, &r, &10_000u32);
+    s.treasury.distribute(&s.admin, &1_000_000i128);
+
+    assert!(has_balance_entry(&s, &r));
+    assert_eq!(s.treasury.withdraw(&r), 1_000_000i128);
+
+    assert!(!has_balance_entry(&s, &r));
+    assert_eq!(s.treasury.recipient_balance(&r), 0i128);
+    assert_eq!(s.treasury.recipient_shares(&r), 10_000u32);
+    assert_eq!(s.treasury.recipient_total_received(&r), 1_000_000i128);
 }
 
 #[test]
