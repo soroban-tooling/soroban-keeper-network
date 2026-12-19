@@ -143,14 +143,17 @@ impl KeeperRegistry {
             TaskStatus::Pending | TaskStatus::Claimed => {}
             _ => return Err(KeeperError::InvalidTaskStatus),
         }
+        if e.ledger().timestamp() >= task.deadline {
+            return Err(KeeperError::DeadlinePassed);
+        }
 
-        bump_instance(&e);
-        reward_token(&e)?.transfer(&owner, &e.current_contract_address(), &additional);
         task.reward = task
             .reward
             .checked_add(additional)
-            .expect("reward overflow");
+            .ok_or(KeeperError::ArithmeticOverflow)?;
+        bump_instance(&e);
         save_task(&e, task_id, &task);
+        reward_token(&e)?.transfer(&owner, &e.current_contract_address(), &additional);
 
         emit_reward_increased(&e, task_id, task.reward);
         Ok(())
