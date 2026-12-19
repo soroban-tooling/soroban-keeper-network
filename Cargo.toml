@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "contracts/oracle-client",
     "contracts/conditions/oracle-deviation",
+    "contracts/conditions/price-threshold",
     "contracts/keeper-registry",
     "contracts/verifiers/test-support",
     "contracts/verifiers/task-bound",
