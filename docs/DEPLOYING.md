@@ -152,34 +152,38 @@ again, providing resilience without requiring a long-lived process.
 
 ## Reproducing a release hash locally
 
-The release WASM is **reproducible** — the GitHub release includes a sha256
-that you can verify by building the contract locally from the same tagged commit.
-This proves that the published binary corresponds to the tagged source code and
-hasn't been altered.
+The release WASMs are **reproducible** — the GitHub release includes a
+consolidated `SHA256SUMS.txt` that you can verify by building every contract
+locally from the same tagged commit. This proves that the published binaries
+correspond to the tagged source code and have not been altered.
 
 ### Prerequisites
 
-- Rust `1.80.0` with the `wasm32-unknown-unknown` target (pinned in
-  `rust-toolchain.toml`)
-- binaryen `version_119` / wasm-opt (pinned in `.tool-versions`)
+- Rust toolchain from `rust-toolchain.toml` (currently `stable`) with the
+  `wasm32-unknown-unknown` target
+- binaryen `version_119` / `wasm-opt` (pinned in `.tool-versions`)
 - git
 
 ### Steps
 
 1. **Check out the release tag:**
+
    ```bash
    git checkout v0.2.0  # Replace with the version you want to verify
    ```
 
 2. **Install the pinned Rust toolchain:**
+
    ```bash
    rustup update
    rustup target add wasm32-unknown-unknown
    ```
-   The exact version is read from `rust-toolchain.toml` automatically by
-   `rustup` and `cargo`. You should see Rust 1.82.0 when you run `cargo build`.
+
+   The channel and target are read from `rust-toolchain.toml` automatically by
+   `rustup` and `cargo`.
 
 3. **Install wasm-opt (binaryen):**
+
    ```bash
    VERSION=$(grep '^binaryen ' .tool-versions | cut -d' ' -f2)
    curl -sSL "https://github.com/WebAssembly/binaryen/releases/download/${VERSION}/binaryen-${VERSION}-x86_64-linux.tar.gz" \
@@ -187,63 +191,91 @@ hasn't been altered.
    export PATH="$PWD/binaryen-${VERSION}/bin:$PATH"
    ```
 
-4. **Build the contract:**
+4. **Build and optimize the contracts:**
+
+   The helper script builds and optimizes every production contract:
+
    ```bash
-   cargo build --locked --release \
-     --target wasm32-unknown-unknown \
-     --package keeper-registry
+   ./scripts/optimize.sh
    ```
 
-5. **Optimize the WASM:**
+   The default package set covers `keeper-registry`, `keeper-treasury`,
+   `keeper-governance`, `governance-token`, `keeper-oracle-client`,
+   `oracle-deviation-condition`, and `time-window-condition`. Pass package
+   names to reproduce a subset, for example:
+
+   ```bash
+   ./scripts/optimize.sh keeper-registry
+   ```
+
+   To reproduce the release artifacts exactly as the workflow assembles them,
+   use the manual equivalent:
+
    ```bash
    mkdir -p dist
-   RAW=target/wasm32-unknown-unknown/release/keeper_registry.wasm
-   wasm-opt -Oz --strip-debug \
-     --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
-     "$RAW" -o dist/keeper_registry.optimized.wasm
+   for entry in \
+     keeper-registry:keeper_registry \
+     keeper-treasury:keeper_treasury \
+     keeper-governance:keeper_governance \
+     governance-token:governance_token \
+     keeper-oracle-client:oracle_client \
+     oracle-deviation-condition:oracle_deviation_condition \
+     time-window-condition:time_window_condition
+   do
+     package="${entry%%:*}"
+     lib="${entry##*:}"
+     cargo build --locked --release \
+       --target wasm32-unknown-unknown \
+       --package "$package"
+     RAW="target/wasm32-unknown-unknown/release/${lib}.wasm"
+     wasm-opt -Oz --strip-debug \
+       --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
+       "$RAW" -o "dist/${lib}.optimized.wasm"
+     cp "$RAW" "dist/${lib}.wasm"
+   done
+   (cd dist && sha256sum ./*.wasm > SHA256SUMS.txt && cat SHA256SUMS.txt)
    ```
 
-6. **Compute and compare the sha256:**
+5. **Compute and compare the sha256 hashes:**
+
    ```bash
-   sha256sum dist/keeper_registry.optimized.wasm
+   sha256sum dist/*.wasm
    ```
-   Compare this output against the sha256 published on the GitHub release page.
-   They must match exactly.
+
+   Compare every line with the `SHA256SUMS.txt` published on the GitHub
+   release page; they must match exactly. You can also download the release
+   `SHA256SUMS.txt` into `dist/` and run:
+
+   ```bash
+   (cd dist && sha256sum -c SHA256SUMS.txt)
+   ```
 
 ### If the hash doesn't match
 
 This could indicate:
 
-- **Wrong Rust version:** verify `rustc --version` shows `1.82.0`. If not,
-  `rustup` may not have read `rust-toolchain.toml`. Try `rustup show` to
-  confirm the override is active.
-- **Wrong wasm-opt version:** verify the downloaded binaryen is `version_119`.
-  Check `wasm-opt --version`.
-- **Dirty working tree:** `cargo build` will include uncommitted changes. Run
-  `git status` and ensure the checkout is clean.
-- **Different checkout path:** absolute paths were deliberately suppressed via
-  RUSTFLAGS (see below), but if you encounter differences, check that both
-  builds used similar directory structures.
-- **Different OS/architecture:** reproducibility is verified on `ubuntu-24.04`
-  with `x86_64`. Builds on macOS or ARM may differ due to compiler or linker
-  differences. Use the published CI hash as the source of truth.
+- Wrong Rust toolchain — confirm the `rust-toolchain.toml` channel with `rustup show`
+- Wrong wasm-opt version — verify binaryen `version_119` (`wasm-opt --version`)
+- Dirty working tree — any uncommitted changes will change the binary
+- Different checkout path — `RUSTFLAGS` suppresses absolute paths, see below
+- Different OS/architecture — reproducibility is verified on **ubuntu-24.04 x86_64**
 
 ### Troubleshooting with binary diffs
 
-If hashes still differ, use `wasm2wat` to inspect the binaries:
+If the hashes differ, install `wasm2wat` (which ships with binaryen) and look at
+the textual diff. Repeat this for each contract by replacing
+`<lib>.optimized.wasm` with the artifact name from `SHA256SUMS.txt`:
 
 ```bash
 # Install wasm2wat (comes with binaryen)
-wasm2wat dist/keeper_registry.optimized.wasm > a.wat
-
+wasm2wat dist/<lib>.optimized.wasm > a.wat
 # Download the published WASM from the GitHub release and compare
-wasm2wat keeper_registry.optimized.wasm > b.wat
+wasm2wat <lib>.optimized.wasm > b.wat
 diff a.wat b.wat
 ```
 
-This will show the first code or data difference. File a GitHub issue with
-the diff and your environment details (OS, Rust version, binaryen version) so
-the maintainers can investigate.
+Please include the diff and your environment details in a GitHub issue if you
+believe the build is not reproducible.
 
 ## Verifying a deployment
 
