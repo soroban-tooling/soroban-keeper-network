@@ -21,9 +21,9 @@ use stellar_xdr::curr::{Limits, ReadXdr, ScAddress, ScVal};
 
 /// A scalar in an event payload, in the shapes the registry actually emits.
 ///
-/// This is deliberately not a general XDR value type: the contract emits only
-/// these six, and a narrow enum makes a payload-shape change a compile error
-/// in `parse.rs` rather than a runtime surprise.
+/// This is deliberately not a general XDR value type: the registry emits a
+/// small, fixed set of shapes, and a narrow enum makes a payload-shape change
+/// a compile error in `parse.rs` rather than a runtime surprise.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RawValue {
     Void,
@@ -37,6 +37,8 @@ pub enum RawValue {
     Bytes(String),
     /// Soroban Symbol (stored as a string).
     Symbol(String),
+    /// Soroban String payload, decoded as UTF-8.
+    String(String),
 }
 
 /// One event as the RPC returns it, before typed parsing.
@@ -210,6 +212,12 @@ fn decode_scval(val: ScVal) -> Result<RawValue> {
         ScVal::Address(addr) => Ok(RawValue::Address(decode_address(&addr))),
         ScVal::Bytes(b) => Ok(RawValue::Bytes(hex::encode(b.0.to_vec()))),
         ScVal::Symbol(sym) => Ok(RawValue::Symbol(sym.0.to_string())),
+        ScVal::String(s) => {
+            let bytes: Vec<u8> = s.into();
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|e| anyhow!("ScVal::String payload is not valid UTF-8: {e}"))?;
+            Ok(RawValue::String(text.to_string()))
+        }
         other => Err(anyhow!(
             "unexpected value shape in event payload: {other:?}"
         )),
@@ -401,5 +409,26 @@ mod tests {
         let u32_one_b64 = "AAAAAwAAAAE=";
         let err = decode_symbol(u32_one_b64).unwrap_err();
         assert!(err.to_string().contains("Symbol"));
+    }
+
+    #[test]
+    fn decode_scval_decodes_a_utf8_string_payload() {
+        let val = ScVal::String(
+            stellar_xdr::curr::ScString::try_from("condition-mismatch".as_bytes().to_vec())
+                .expect("valid ScString"),
+        );
+        assert_eq!(
+            decode_scval(val).expect("valid UTF-8"),
+            RawValue::String("condition-mismatch".into())
+        );
+    }
+
+    #[test]
+    fn decode_scval_rejects_a_non_utf8_string_payload() {
+        let val = ScVal::String(
+            stellar_xdr::curr::ScString::try_from(vec![0xff, 0xfe]).expect("valid ScString"),
+        );
+        let err = decode_scval(val).expect_err("non-UTF-8 string is rejected");
+        assert!(err.to_string().contains("not valid UTF-8"));
     }
 }
