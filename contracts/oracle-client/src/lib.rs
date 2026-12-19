@@ -225,13 +225,13 @@ pub fn read_normalized(
     })
 }
 
-#[cfg(feature = "testutils")]
+#[cfg(any(test, feature = "testutils"))]
 pub mod mock;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::testutils::{Address as _, Ledger};
+    use soroban_sdk::testutils::Address as _;
     use soroban_sdk::{contract, contractimpl, Env, Symbol};
 
     #[test]
@@ -393,10 +393,8 @@ mod tests {
     #[test]
     fn test_mock_reflector_lastprice_returns_some_for_btc() {
         let env = Env::default();
-        let oracle_addr = Address::generate(&env);
-
         // Register the mock contract
-        let oracle_id = env.register_contract(&oracle_addr, MockReflector);
+        let oracle_addr = env.register(MockReflector, ());
 
         // Create a client pointing to the mock
         let client = ReflectorPulseClient::new(&env, &oracle_addr);
@@ -415,10 +413,8 @@ mod tests {
     #[test]
     fn test_mock_reflector_lastprice_returns_none_for_missing_asset() {
         let env = Env::default();
-        let oracle_addr = Address::generate(&env);
-
         // Register the mock contract
-        let _oracle_id = env.register_contract(&oracle_addr, MockReflector);
+        let oracle_addr = env.register(MockReflector, ());
 
         // Create a client pointing to the mock
         let client = ReflectorPulseClient::new(&env, &oracle_addr);
@@ -434,10 +430,8 @@ mod tests {
     #[test]
     fn test_mock_reflector_decimals_returns_precision() {
         let env = Env::default();
-        let oracle_addr = Address::generate(&env);
-
         // Register the mock contract
-        let _oracle_id = env.register_contract(&oracle_addr, MockReflector);
+        let oracle_addr = env.register(MockReflector, ());
 
         // Create a client pointing to the mock
         let client = ReflectorPulseClient::new(&env, &oracle_addr);
@@ -452,10 +446,8 @@ mod tests {
     #[test]
     fn test_price_and_timestamp_round_trip() {
         let env = Env::default();
-        let oracle_addr = Address::generate(&env);
-
         // Register the mock contract
-        let _oracle_id = env.register_contract(&oracle_addr, MockReflector);
+        let oracle_addr = env.register(MockReflector, ());
 
         // Create a client pointing to the mock
         let client = ReflectorPulseClient::new(&env, &oracle_addr);
@@ -480,5 +472,149 @@ mod tests {
         } else {
             panic!("Expected price data for BTC");
         }
+    }
+}
+
+#[cfg(test)]
+mod normalized_tests {
+    use super::*;
+    use crate::mock::{FailureMode, MockReflector, MockReflectorClient};
+    use soroban_sdk::testutils::Ledger;
+    use soroban_sdk::{Env, Symbol};
+
+    const NOW: u64 = 1_700_000_000;
+
+    struct Setup {
+        env: Env,
+        oracle: Address,
+        asset: Asset,
+    }
+
+    impl Setup {
+        fn feed(&self) -> MockReflectorClient<'_> {
+            MockReflectorClient::new(&self.env, &self.oracle)
+        }
+    }
+
+    fn setup() -> Setup {
+        let env = Env::default();
+        env.ledger().with_mut(|ledger| ledger.timestamp = NOW);
+        let oracle = env.register(MockReflector, ());
+        let asset = Asset::Other(Symbol::new(&env, "BTC"));
+        let feed = MockReflectorClient::new(&env, &oracle);
+        feed.set_decimals(&7);
+        feed.set_price(&asset, &50_000_000_000, &NOW);
+        Setup { env, oracle, asset }
+    }
+
+    #[test]
+    fn normalizes_a_fresh_positive_price_to_eighteen_decimals() {
+        let s = setup();
+        assert_eq!(
+            read_normalized(&s.env, &s.oracle, &s.asset, 300),
+            Some(NormalizedPrice {
+                value: 50_000_000_000u128 * 10u128.pow(11),
+                observed_at: NOW,
+            })
+        );
+    }
+
+    #[test]
+    fn zero_decimals_scales_to_eighteen_decimals() {
+        let s = setup();
+        s.feed().set_decimals(&0);
+        s.feed().set_price(&s.asset, &7, &NOW);
+        assert_eq!(
+            read_normalized(&s.env, &s.oracle, &s.asset, 0).map(|p| p.value),
+            Some(7u128 * 10u128.pow(18))
+        );
+    }
+
+    #[test]
+    fn eighteen_decimals_keeps_full_precision() {
+        let s = setup();
+        let price = 123_456_789_012_345_678_901i128;
+        s.feed().set_decimals(&18);
+        s.feed().set_price(&s.asset, &price, &NOW);
+        assert_eq!(
+            read_normalized(&s.env, &s.oracle, &s.asset, 0).map(|p| p.value),
+            Some(price as u128)
+        );
+
+        s.feed().set_price(&s.asset, &i128::MAX, &NOW);
+        assert_eq!(
+            read_normalized(&s.env, &s.oracle, &s.asset, 0).map(|p| p.value),
+            Some(i128::MAX as u128)
+        );
+    }
+
+    #[test]
+    fn rejects_decimals_above_eighteen() {
+        let s = setup();
+        s.feed().set_decimals(&19);
+        assert_eq!(read_normalized(&s.env, &s.oracle, &s.asset, 300), None);
+    }
+
+    #[test]
+    fn rejects_zero_and_negative_prices() {
+        let s = setup();
+        for price in [0i128, -1, i128::MIN] {
+            s.feed().set_price(&s.asset, &price, &NOW);
+            assert_eq!(read_normalized(&s.env, &s.oracle, &s.asset, 300), None);
+        }
+    }
+
+    #[test]
+    fn rejects_future_dated_prices() {
+        let s = setup();
+        s.feed().set_price(&s.asset, &50_000_000_000, &(NOW + 1));
+        assert_eq!(read_normalized(&s.env, &s.oracle, &s.asset, 300), None);
+    }
+
+    #[test]
+    fn accepts_a_price_exactly_at_max_age_and_rejects_one_second_later() {
+        let s = setup();
+        s.feed().set_price(&s.asset, &50_000_000_000, &(NOW - 300));
+        assert!(read_normalized(&s.env, &s.oracle, &s.asset, 300).is_some());
+        s.feed().set_price(&s.asset, &50_000_000_000, &(NOW - 301));
+        assert_eq!(read_normalized(&s.env, &s.oracle, &s.asset, 300), None);
+    }
+
+    #[test]
+    fn max_age_zero_accepts_only_the_current_ledger() {
+        let s = setup();
+        s.feed().set_price(&s.asset, &50_000_000_000, &NOW);
+        assert!(read_normalized(&s.env, &s.oracle, &s.asset, 0).is_some());
+        s.feed().set_price(&s.asset, &50_000_000_000, &(NOW - 1));
+        assert_eq!(read_normalized(&s.env, &s.oracle, &s.asset, 0), None);
+    }
+
+    #[test]
+    fn rejects_a_missing_price() {
+        let s = setup();
+        s.feed().clear_price(&s.asset);
+        assert_eq!(read_normalized(&s.env, &s.oracle, &s.asset, 300), None);
+    }
+
+    #[test]
+    fn rejects_scaling_that_overflows_u128() {
+        let s = setup();
+        s.feed().set_decimals(&0);
+        s.feed().set_price(&s.asset, &i128::MAX, &NOW);
+        assert_eq!(read_normalized(&s.env, &s.oracle, &s.asset, 300), None);
+    }
+
+    #[test]
+    fn rejects_a_failing_decimals_call() {
+        let s = setup();
+        s.feed().set_failure(&FailureMode::PanicOnDecimals);
+        assert_eq!(read_normalized(&s.env, &s.oracle, &s.asset, 300), None);
+    }
+
+    #[test]
+    fn rejects_a_failing_lastprice_call() {
+        let s = setup();
+        s.feed().set_failure(&FailureMode::PanicOnLastPrice);
+        assert_eq!(read_normalized(&s.env, &s.oracle, &s.asset, 300), None);
     }
 }
