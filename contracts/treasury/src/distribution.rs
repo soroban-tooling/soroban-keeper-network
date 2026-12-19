@@ -98,7 +98,7 @@ impl Treasury {
         }
 
         bump_instance(&e);
-        e.storage().persistent().set(&key, &0i128);
+        e.storage().persistent().remove(&key);
 
         reward_token(&e)?.transfer(&e.current_contract_address(), &recipient, &balance);
         emit_withdrawn(&e, &recipient, balance);
