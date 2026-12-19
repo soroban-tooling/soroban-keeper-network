@@ -22,11 +22,17 @@
 //! - `threshold`: The price threshold (in base units, before decimal adjustment)
 //! - `direction`: Whether the condition triggers on price crossing above or below the threshold
 
-use soroban_sdk::{contractimpl, contractclient, log, panic_with_error, Address, Env, Symbol};
+#![no_std]
+
+use soroban_sdk::{
+    contract, contractclient, contracterror, contractimpl, log, panic_with_error, Address, Env,
+    Symbol,
+};
 
 /// Direction for threshold crossing: true = above, false = below
 pub type ThresholdDirection = bool;
 const THRESHOLD_ABOVE: ThresholdDirection = true;
+#[allow(dead_code)]
 const THRESHOLD_BELOW: ThresholdDirection = false;
 
 /// Storage keys
@@ -35,6 +41,7 @@ const KEY_THRESHOLD: &str = "threshold";
 const KEY_DIRECTION: &str = "direction";
 
 /// Error codes for this condition contract
+#[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum ConditionError {
@@ -44,16 +51,6 @@ pub enum ConditionError {
     OracleCallFailed = 2,
     /// Price data is stale (optional, for future use)
     StalePriceData = 3,
-}
-
-impl ConditionError {
-    pub fn into_symbol(self) -> Symbol {
-        match self {
-            ConditionError::NotInitialized => Symbol::new(&Env::default(), "NotInit"),
-            ConditionError::OracleCallFailed => Symbol::new(&Env::default(), "OracleErr"),
-            ConditionError::StalePriceData => Symbol::new(&Env::default(), "StalePrice"),
-        }
-    }
 }
 
 /// The oracle interface: contract must implement `lastprice()` and `decimals()`
@@ -82,6 +79,7 @@ pub trait ICondition {
     fn check(env: Env) -> bool;
 }
 
+#[contract]
 pub struct PriceThresholdCondition;
 
 #[contractimpl]
