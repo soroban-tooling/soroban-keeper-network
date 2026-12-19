@@ -95,8 +95,10 @@ impl<S: EventSource> Backfiller<S> {
         ledgers.dedup();
 
         for ledger in ledgers {
-            if let Observation::Discrepant(discrepancy) =
-                self.detector.observe(ledger, events).await?
+            if let Observation::Discrepant(discrepancy) = self
+                .detector
+                .observe(&self.contract_id, ledger, events)
+                .await?
             {
                 return Err(LedgerDiscrepancyError(discrepancy).into());
             }
@@ -828,5 +830,74 @@ mod tests {
         assert_eq!(snapshot.latest_known_ledger, Some(320));
         assert_eq!(snapshot.lag_ledgers(), Some(0));
         assert_eq!(snapshot.cycles, 1);
+    }
+
+    #[tokio::test]
+    async fn multi_contract_ingestion_on_same_ledger_passes_cleanly() {
+        let store = Store::connect("sqlite::memory:").await.expect("store");
+
+        let registry_events = vec![event(
+            200,
+            "tx-registry-200",
+            ["reg", "task"],
+            vec![
+                RawValue::U64(1),
+                RawValue::Address("GOWNER".into()),
+                RawValue::I128(1_000),
+                RawValue::U64(9_000),
+            ],
+        )];
+        let treasury_events = vec![event(
+            200,
+            "tx-treasury-200",
+            ["treasury", "deposit"],
+            vec![RawValue::Address("GTREASURY".into()), RawValue::I128(5_000)],
+        )];
+
+        let registry_backfiller = Backfiller::new(
+            FixtureSource::new(registry_events.clone(), 200),
+            Ingestor::new(store.clone()),
+            "CCKEEPERREGISTRY0000000000000000000000000000000000000001",
+            100,
+        );
+        let treasury_backfiller = Backfiller::new(
+            FixtureSource::new(treasury_events.clone(), 200),
+            Ingestor::new(store),
+            "CCTREASURY000000000000000000000000000000000000000000000002",
+            100,
+        );
+
+        // Both contracts emit events on ledger 200; neither triggers a false LedgerDiscrepancyError.
+        registry_backfiller
+            .check_page(&registry_events)
+            .await
+            .expect("registry page on ledger 200");
+        treasury_backfiller
+            .check_page(&treasury_events)
+            .await
+            .expect("treasury page on ledger 200");
+
+        // Replaying the same per-contract events stays clean.
+        registry_backfiller
+            .check_page(&registry_events)
+            .await
+            .expect("registry replay");
+        treasury_backfiller
+            .check_page(&treasury_events)
+            .await
+            .expect("treasury replay");
+
+        // Changing Treasury's events on replay still triggers LedgerDiscrepancyError for Treasury.
+        let mutated_treasury = vec![event(
+            200,
+            "tx-treasury-200",
+            ["treasury", "deposit"],
+            vec![RawValue::Address("GTREASURY".into()), RawValue::I128(9_999)],
+        )];
+        let err = treasury_backfiller
+            .check_page(&mutated_treasury)
+            .await
+            .expect_err("mutated treasury replay must fail");
+        assert!(err.downcast_ref::<LedgerDiscrepancyError>().is_some());
     }
 }
