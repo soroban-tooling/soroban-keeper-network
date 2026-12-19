@@ -300,6 +300,7 @@ async fn full_registry_lifecycle_against_quickstart() {
             1_000,
             12,
             None,
+            None,
         )
         .await
         .expect("register task");

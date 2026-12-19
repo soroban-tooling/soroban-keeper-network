@@ -721,6 +721,13 @@ impl<T: RpcTransport> KeeperRegistryClient<T> {
             .map_err(|e| RegistryClientError::Decode(format!("could not encode argument: {e:?}")))
     }
 
+    fn encode_optional_address(value: Option<Address>) -> ScVal {
+        match value {
+            Some(address) => ScVal::from(address),
+            None => ScVal::Void,
+        }
+    }
+
     async fn simulate(
         &self,
         request: &InvocationRequest,
@@ -833,6 +840,7 @@ impl<T: RpcTransport> KeeperRegistryClient<T> {
         ttl_ledgers: u32,
         lock_ledgers: u32,
         verifier: Option<Address>,
+        condition: Option<Address>,
     ) -> Result<u64, RegistryClientError> {
         let owner = self.signer_arg().map_err(|e| {
             e.in_call(CallContext::new(
@@ -845,7 +853,7 @@ impl<T: RpcTransport> KeeperRegistryClient<T> {
             vec![
                 owner,
                 self.encode(task_type)?,
-                self.encode(calldata)?,
+                ScVal::from(&calldata),
                 ScVal::I128(soroban_sdk::xdr::Int128Parts {
                     hi: (reward >> 64) as i64,
                     lo: reward as u64,
@@ -853,7 +861,8 @@ impl<T: RpcTransport> KeeperRegistryClient<T> {
                 ScVal::U64(deadline),
                 ScVal::U32(ttl_ledgers),
                 ScVal::U32(lock_ledgers),
-                self.encode(verifier)?,
+                Self::encode_optional_address(verifier),
+                Self::encode_optional_address(condition),
             ],
         )
         .await
