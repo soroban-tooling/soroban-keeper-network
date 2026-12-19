@@ -1,11 +1,12 @@
 //! Integration tests for outbound alerts and governance notifications (Issue #505 and Issue #0240).
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use keeper_indexer::alerts::{
-    AdminTransferredRule, AlertManager, AlertRule, AlertSeverity, AlertSystemConfig,
-    FeeUpdatedRule, FeesSweptThresholdRule, InMemoryTransport, NewProposalRule, PausedRule,
-    VotingWindowClosingSoonRule,
+    AdminTransferredRule, Alert, AlertError, AlertManager, AlertRule, AlertSeverity,
+    AlertSystemConfig, AlertTransport, FeeUpdatedRule, FeesSweptThresholdRule, InMemoryTransport,
+    NewProposalRule, PausedRule, VotingWindowClosingSoonRule, WebhookTransport,
 };
 use keeper_indexer::event::{Event, EventCursor, EventPayload};
 
@@ -292,4 +293,55 @@ fn alert_system_config_builds_manager_from_config() {
 
     let manager = config.build_manager();
     assert_eq!(manager.active_incidents().len(), 0);
+}
+
+/// A listener that accepts the TCP connection but never writes a response
+/// would hang a transport built on an unbounded HTTP client forever.
+#[tokio::test]
+async fn webhook_transport_times_out_against_a_stalled_listener() {
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind stalled listener");
+    let addr = listener.local_addr().expect("listener address");
+    let _stalled = std::thread::spawn(move || {
+        if let Ok((stream, _)) = listener.accept() {
+            // Hold the connection open without writing a response.
+            std::thread::sleep(Duration::from_secs(5));
+            drop(stream);
+        }
+    });
+
+    let transport = WebhookTransport::with_timeouts(
+        format!("http://{addr}/hook"),
+        Duration::from_millis(200),
+        Duration::from_millis(400),
+    );
+    let alert = Alert {
+        incident: "stalled-webhook".to_string(),
+        rule_id: "test-rule".to_string(),
+        severity: AlertSeverity::Warning,
+        title: "Stalled webhook".to_string(),
+        description: "The listener never responds".to_string(),
+        timestamp: chrono::Utc::now(),
+        cursor: None,
+        metadata: serde_json::json!({}),
+    };
+
+    let started = Instant::now();
+    let err = transport
+        .send(&alert)
+        .await
+        .expect_err("a stalled listener must fail the send");
+    let elapsed = started.elapsed();
+
+    match err {
+        AlertError::Transport(message) => {
+            assert!(!message.is_empty(), "transport error should carry context");
+        }
+        other => panic!("expected AlertError::Transport, got: {other:?}"),
+    }
+    assert!(
+        elapsed >= Duration::from_millis(350) && elapsed < Duration::from_secs(3),
+        "timeout took {elapsed:?}, expected roughly 400ms"
+    );
 }
