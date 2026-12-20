@@ -444,6 +444,9 @@ impl KeeperRegistry {
         if task.owner != owner {
             return Err(KeeperError::NotTaskOwner);
         }
+        if task.status != crate::TaskStatus::Executed {
+            return Err(KeeperError::InvalidTaskStatus);
+        }
         let keeper = task.claimer.clone().ok_or(KeeperError::NoPendingCredit)?;
 
         let mut credits = pending_credits_of(&e, &keeper);
