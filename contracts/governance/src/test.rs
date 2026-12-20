@@ -1279,3 +1279,131 @@ fn test_admin_migration_dual_auth_enforcement() {
     client.accept_admin(&original_admin, &registry_id);
     assert_eq!(registry_client.admin(), Some(governance_id));
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// cancel_proposal (issue #1046)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn test_cancel_proposal_by_proposer_and_admin_across_open_states() {
+    let ctx = setup();
+    ctx.env.ledger().set_sequence_number(100);
+    let voter = Address::generate(&ctx.env);
+    ctx.token_client
+        .transfer(&ctx.early_keepers, &voter, &(5_000_000 * ONE_TOKEN));
+
+    // 1. Proposer cancels Active proposal
+    let p_active = ctx
+        .client
+        .create_proposal(&ctx.eligible_proposer, &GovernableAction::SetFeeBps(400));
+    ctx.client
+        .cancel_proposal(&ctx.eligible_proposer, &p_active);
+    assert_eq!(
+        ctx.client.get_proposal(&p_active).status,
+        ProposalStatus::Cancelled
+    );
+
+    // 2. Proposer cancels Passed proposal
+    let p_passed = ctx
+        .client
+        .create_proposal(&ctx.eligible_proposer, &GovernableAction::SetFeeBps(400));
+    ctx.client.vote(&voter, &p_passed, &VoteChoice::For);
+    let prop = ctx.client.get_proposal(&p_passed);
+    ctx.env
+        .ledger()
+        .set_sequence_number((prop.voting_end as u32) + 1);
+    assert_eq!(
+        ctx.client.evaluate_proposal(&p_passed),
+        ProposalStatus::Passed
+    );
+    ctx.client
+        .cancel_proposal(&ctx.eligible_proposer, &p_passed);
+    assert_eq!(
+        ctx.client.get_proposal(&p_passed).status,
+        ProposalStatus::Cancelled
+    );
+
+    // 3. Admin emergency-vetoes Queued proposal
+    let p_queued = ctx
+        .client
+        .create_proposal(&ctx.eligible_proposer, &GovernableAction::SetFeeBps(400));
+    ctx.client.vote(&voter, &p_queued, &VoteChoice::For);
+    let prop_q = ctx.client.get_proposal(&p_queued);
+    ctx.env
+        .ledger()
+        .set_sequence_number((prop_q.voting_end as u32) + 1);
+    let eta = ctx.client.queue_proposal(&p_queued);
+    ctx.client.cancel_proposal(&ctx.admin, &p_queued);
+    assert_eq!(
+        ctx.client.get_proposal(&p_queued).status,
+        ProposalStatus::Cancelled
+    );
+
+    // Cannot execute after cancellation
+    ctx.env.ledger().set_sequence_number(eta as u32);
+    assert_eq!(
+        ctx.client.try_execute_proposal(&p_queued),
+        Err(Ok(GovernanceError::ProposalNotQueued))
+    );
+}
+
+#[test]
+fn test_cancel_proposal_auth_and_terminal_state_guards() {
+    let ctx = setup();
+    ctx.env.ledger().set_sequence_number(100);
+    let voter = Address::generate(&ctx.env);
+    let stranger = Address::generate(&ctx.env);
+    ctx.token_client
+        .transfer(&ctx.early_keepers, &voter, &(5_000_000 * ONE_TOKEN));
+
+    // Stranger cannot cancel
+    let p1 = ctx
+        .client
+        .create_proposal(&ctx.eligible_proposer, &GovernableAction::SetFeeBps(400));
+    assert_eq!(
+        ctx.client.try_cancel_proposal(&stranger, &p1),
+        Err(Ok(GovernanceError::Unauthorized))
+    );
+
+    // Double-cancel returns ProposalNotCancellable
+    ctx.client.cancel_proposal(&ctx.eligible_proposer, &p1);
+    assert_eq!(
+        ctx.client.try_cancel_proposal(&ctx.admin, &p1),
+        Err(Ok(GovernanceError::ProposalNotCancellable))
+    );
+
+    // Defeated proposal cannot be cancelled
+    let p_defeated = ctx
+        .client
+        .create_proposal(&ctx.eligible_proposer, &GovernableAction::SetFeeBps(400));
+    let prop_d = ctx.client.get_proposal(&p_defeated);
+    ctx.env
+        .ledger()
+        .set_sequence_number((prop_d.voting_end as u32) + 1);
+    assert_eq!(
+        ctx.client.evaluate_proposal(&p_defeated),
+        ProposalStatus::Defeated
+    );
+    assert_eq!(
+        ctx.client.try_cancel_proposal(&ctx.admin, &p_defeated),
+        Err(Ok(GovernanceError::ProposalNotCancellable))
+    );
+
+    // Executed proposal cannot be cancelled
+    let p_exec = ctx.client.create_proposal(
+        &ctx.eligible_proposer,
+        &GovernableAction::SetVotingPeriod(72_000),
+    );
+    ctx.client.vote(&voter, &p_exec, &VoteChoice::For);
+    let prop_e = ctx.client.get_proposal(&p_exec);
+    ctx.env
+        .ledger()
+        .set_sequence_number((prop_e.voting_end as u32) + 1);
+    let eta = ctx.client.queue_proposal(&p_exec);
+    ctx.env.ledger().set_sequence_number(eta as u32);
+    ctx.client.execute_proposal(&p_exec);
+    assert_eq!(
+        ctx.client.try_cancel_proposal(&ctx.admin, &p_exec),
+        Err(Ok(GovernanceError::ProposalAlreadyExecuted))
+    );
+}

@@ -41,6 +41,7 @@ pub enum GovernanceError {
     Unauthorized = 15,
     ArithmeticOverflow = 16,
     InsufficientVotingPower = 17,
+    ProposalNotCancellable = 18,
 }
 
 #[contracttype]
@@ -593,6 +594,65 @@ impl GovernanceContract {
 
         env.events()
             .publish((Symbol::new(&env, "proposal_executed"), proposal_id), ());
+
+        Ok(())
+    }
+
+    /// Cancels an `Active`, `Passed`, or `Queued` proposal before execution.
+    ///
+    /// Authorized for `proposal.proposer` or the stored governance `admin`
+    /// (emergency veto). `Executed`, `Defeated`, and already-`Cancelled`
+    /// proposals cannot be cancelled.
+    pub fn cancel_proposal(
+        env: Env,
+        caller: Address,
+        proposal_id: u64,
+    ) -> Result<(), GovernanceError> {
+        caller.require_auth();
+
+        if !env.storage().instance().has(&DataKey::Initialized) {
+            return Err(GovernanceError::NotInitialized);
+        }
+
+        let mut proposal: Proposal = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Proposal(proposal_id))
+            .ok_or(GovernanceError::ProposalNotFound)?;
+
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(GovernanceError::NotInitialized)?;
+
+        if caller != proposal.proposer && caller != admin {
+            return Err(GovernanceError::Unauthorized);
+        }
+
+        match proposal.status {
+            ProposalStatus::Active | ProposalStatus::Passed | ProposalStatus::Queued => {}
+            ProposalStatus::Executed => return Err(GovernanceError::ProposalAlreadyExecuted),
+            ProposalStatus::Defeated | ProposalStatus::Cancelled => {
+                return Err(GovernanceError::ProposalNotCancellable);
+            }
+        }
+
+        proposal.status = ProposalStatus::Cancelled;
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::Proposal(proposal_id), &proposal);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_BUMP_LEDGERS);
+        env.storage().persistent().extend_ttl(
+            &DataKey::Proposal(proposal_id),
+            PERSISTENT_BUMP_THRESHOLD,
+            PERSISTENT_BUMP_LEDGERS,
+        );
+
+        emit_proposal_cancelled(&env, proposal_id);
 
         Ok(())
     }
