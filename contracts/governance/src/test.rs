@@ -1279,3 +1279,57 @@ fn test_admin_migration_dual_auth_enforcement() {
     client.accept_admin(&original_admin, &registry_id);
     assert_eq!(registry_client.admin(), Some(governance_id));
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// UpgradeRegistry / UpgradeTreasury execution (issue #1043)
+// ─────────────────────────────────────────────────────────────────────────────
+
+fn queue_and_advance(ctx: &TestContext, voter: &Address, action: GovernableAction) -> u64 {
+    let proposal_id = ctx.client.create_proposal(&ctx.eligible_proposer, &action);
+    ctx.client.vote(voter, &proposal_id, &VoteChoice::For);
+    let prop = ctx.client.get_proposal(&proposal_id);
+    ctx.env
+        .ledger()
+        .set_sequence_number((prop.voting_end as u32) + 1);
+    let eta = ctx.client.queue_proposal(&proposal_id);
+    ctx.env.ledger().set_sequence_number(eta as u32);
+    proposal_id
+}
+
+#[test]
+fn test_upgrade_registry_failure_returns_typed_error_and_stays_queued() {
+    let ctx = setup();
+    ctx.env.ledger().set_sequence_number(100);
+    let voter = Address::generate(&ctx.env);
+    ctx.token_client
+        .transfer(&ctx.early_keepers, &voter, &(5_000_000 * ONE_TOKEN));
+
+    let fake_hash = BytesN::from_array(&ctx.env, &[0x11; 32]);
+    let proposal_id = queue_and_advance(&ctx, &voter, GovernableAction::UpgradeRegistry(fake_hash));
+
+    let res = ctx.client.try_execute_proposal(&proposal_id);
+    assert_eq!(res, Err(Ok(GovernanceError::RegistryCallFailed)));
+    assert_eq!(
+        ctx.client.get_proposal(&proposal_id).status,
+        ProposalStatus::Queued
+    );
+}
+
+#[test]
+fn test_upgrade_treasury_without_configured_address_returns_treasury_call_failed() {
+    let ctx = setup();
+    ctx.env.ledger().set_sequence_number(100);
+    let voter = Address::generate(&ctx.env);
+    ctx.token_client
+        .transfer(&ctx.early_keepers, &voter, &(5_000_000 * ONE_TOKEN));
+
+    let fake_hash = BytesN::from_array(&ctx.env, &[0x22; 32]);
+    let proposal_id = queue_and_advance(&ctx, &voter, GovernableAction::UpgradeTreasury(fake_hash));
+
+    let res = ctx.client.try_execute_proposal(&proposal_id);
+    assert_eq!(res, Err(Ok(GovernanceError::TreasuryCallFailed)));
+    assert_eq!(
+        ctx.client.get_proposal(&proposal_id).status,
+        ProposalStatus::Queued
+    );
+}

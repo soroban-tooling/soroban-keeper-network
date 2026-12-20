@@ -41,6 +41,7 @@ pub enum GovernanceError {
     Unauthorized = 15,
     ArithmeticOverflow = 16,
     InsufficientVotingPower = 17,
+    TreasuryCallFailed = 18,
 }
 
 #[contracttype]
@@ -558,7 +559,8 @@ impl GovernanceContract {
             return Err(GovernanceError::TimelockNotElapsed);
         }
 
-        // Apply parameter mutations if meta-governance action
+        // Apply parameter mutations and contract upgrades
+        let gov_addr = env.current_contract_address();
         match &proposal.action {
             GovernableAction::SetVotingPeriod(period) => {
                 env.storage().instance().set(&DataKey::VotingPeriod, period);
@@ -573,6 +575,30 @@ impl GovernanceContract {
                 env.storage()
                     .instance()
                     .set(&DataKey::ProposalThreshold, thresh);
+            }
+            GovernableAction::UpgradeRegistry(new_wasm_hash) => {
+                let args: soroban_sdk::Vec<Val> =
+                    vec![&env, gov_addr.into_val(&env), new_wasm_hash.into_val(&env)];
+                Self::internal_invoke_target(
+                    &env,
+                    proposal_id,
+                    &DataKey::Registry,
+                    "upgrade",
+                    args,
+                    GovernanceError::RegistryCallFailed,
+                )?;
+            }
+            GovernableAction::UpgradeTreasury(new_wasm_hash) => {
+                let args: soroban_sdk::Vec<Val> =
+                    vec![&env, gov_addr.into_val(&env), new_wasm_hash.into_val(&env)];
+                Self::internal_invoke_target(
+                    &env,
+                    proposal_id,
+                    &DataKey::Treasury,
+                    "upgrade",
+                    args,
+                    GovernanceError::TreasuryCallFailed,
+                )?;
             }
             _ => {}
         }
@@ -795,6 +821,38 @@ impl GovernanceContract {
 }
 
 impl GovernanceContract {
+    fn internal_invoke_target(
+        env: &Env,
+        proposal_id: u64,
+        target_key: &DataKey,
+        fn_name: &str,
+        args: soroban_sdk::Vec<Val>,
+        fail_err: GovernanceError,
+    ) -> Result<(), GovernanceError> {
+        let target: Address = match env.storage().instance().get(target_key) {
+            Some(addr) => addr,
+            None => {
+                emit_proposal_exec_failed(env, proposal_id, fail_err as u32);
+                return Err(fail_err);
+            }
+        };
+        match env.try_invoke_contract::<(), soroban_sdk::Error>(
+            &target,
+            &Symbol::new(env, fn_name),
+            args,
+        ) {
+            Ok(Ok(())) => Ok(()),
+            Err(Ok(err)) => {
+                emit_proposal_exec_failed(env, proposal_id, err.get_code());
+                Err(fail_err)
+            }
+            _ => {
+                emit_proposal_exec_failed(env, proposal_id, fail_err as u32);
+                Err(fail_err)
+            }
+        }
+    }
+
     fn internal_get_voting_power(env: &Env, account: &Address) -> Result<i128, GovernanceError> {
         let token_addr: Address = env
             .storage()
