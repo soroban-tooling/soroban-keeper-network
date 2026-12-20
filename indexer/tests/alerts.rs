@@ -293,3 +293,50 @@ fn alert_system_config_builds_manager_from_config() {
     let manager = config.build_manager();
     assert_eq!(manager.active_incidents().len(), 0);
 }
+
+#[tokio::test]
+async fn webhook_transport_times_out_against_stalled_listener() {
+    use std::time::{Duration, Instant};
+
+    use keeper_indexer::alerts::{Alert, AlertError, AlertTransport, WebhookTransport};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    // Accept the TCP connection and hold it open without replying.
+    let server = tokio::spawn(async move {
+        let (_socket, _) = listener.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+
+    let transport = WebhookTransport::with_timeouts(
+        format!("http://{addr}/webhook"),
+        Duration::from_millis(200),
+        Duration::from_millis(250),
+    );
+    let alert = Alert {
+        incident: "timeout-test:1".to_string(),
+        rule_id: "timeout-test".to_string(),
+        severity: AlertSeverity::Warning,
+        title: "Timeout test".to_string(),
+        description: "Verify webhook client enforces request timeout".to_string(),
+        timestamp: chrono::Utc::now(),
+        cursor: None,
+        metadata: serde_json::json!({}),
+    };
+
+    let started = Instant::now();
+    let result = transport.send(&alert).await;
+    let elapsed = started.elapsed();
+
+    server.abort();
+    assert!(
+        matches!(result, Err(AlertError::Transport(_))),
+        "expected AlertError::Transport on timeout, got {result:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "webhook timeout took too long: {elapsed:?}"
+    );
+}

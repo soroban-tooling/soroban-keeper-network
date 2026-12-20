@@ -78,6 +78,11 @@ pub trait AlertTransport: Send + Sync {
     fn send<'a>(&'a self, alert: &'a Alert) -> BoxFuture<'a, Result<(), AlertError>>;
 }
 
+/// Default TCP connect timeout for outbound alert webhooks.
+pub const DEFAULT_WEBHOOK_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Default end-to-end request timeout for outbound alert webhooks.
+pub const DEFAULT_WEBHOOK_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Reference webhook transport for sending alert JSON payloads to an HTTP endpoint.
 #[derive(Debug, Clone)]
 pub struct WebhookTransport {
@@ -87,9 +92,26 @@ pub struct WebhookTransport {
 
 impl WebhookTransport {
     pub fn new(url: impl Into<String>) -> Self {
+        Self::with_timeouts(
+            url,
+            DEFAULT_WEBHOOK_CONNECT_TIMEOUT,
+            DEFAULT_WEBHOOK_REQUEST_TIMEOUT,
+        )
+    }
+
+    pub fn with_timeouts(
+        url: impl Into<String>,
+        connect_timeout: std::time::Duration,
+        request_timeout: std::time::Duration,
+    ) -> Self {
+        let client = reqwest::Client::builder()
+            .connect_timeout(connect_timeout)
+            .timeout(request_timeout)
+            .build()
+            .expect("failed to build webhook reqwest client");
         Self {
             url: url.into(),
-            client: reqwest::Client::new(),
+            client,
         }
     }
 
