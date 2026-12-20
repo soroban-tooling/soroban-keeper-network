@@ -104,6 +104,23 @@ pub fn parse_event(raw: &RawEvent) -> Result<Option<EventPayload>> {
             asset: symbol_at(v, 2, event_type)?,
             threshold: i128_at(v, 3, event_type)?.into(),
         },
+        EventType::DisputeWindowUpdated => EventPayload::DisputeWindowUpdated {
+            old_ledgers: u32_at(v, 0, event_type)?,
+            new_ledgers: u32_at(v, 1, event_type)?,
+        },
+        EventType::ExecutionDisputed => EventPayload::ExecutionDisputed {
+            task_id: u64_at(v, 0, event_type)?,
+            keeper: address_at(v, 1, event_type)?,
+        },
+        EventType::ExecutionDisputeResolved => EventPayload::ExecutionDisputeResolved {
+            task_id: u64_at(v, 0, event_type)?,
+            upheld: bool_at(v, 1, event_type)?,
+        },
+        EventType::RewardsFinalized => EventPayload::RewardsFinalized {
+            keeper: address_at(v, 0, event_type)?,
+            task_id: u64_at(v, 1, event_type)?,
+            amount: i128_at(v, 2, event_type)?.into(),
+        },
         // Recognised in the type system for the API's sake, but not parseable
         // from the wire yet: the contract's only reputation event today is
         // `reputation_floor_updated` (a different shape), and `RawValue` has
@@ -431,5 +448,59 @@ mod tests {
         let mut event = raw(["reg", "task"], vec![]);
         event.topics = vec!["reg".into()];
         assert!(parse_event(&event).expect("no error").is_none());
+    }
+
+    #[test]
+    fn dispute_and_reward_finalization_events_round_trip() {
+        let disptwin = parse_event(&raw(
+            ["disptwin", "admin"],
+            vec![RawValue::U32(0), RawValue::U32(1_000)],
+        ))
+        .expect("parses")
+        .expect("recognised");
+        assert_eq!(
+            disptwin,
+            EventPayload::DisputeWindowUpdated {
+                old_ledgers: 0,
+                new_ledgers: 1_000,
+            }
+        );
+
+        let exdisp = parse_event(&raw(
+            ["exdisp", "task"],
+            vec![RawValue::U64(42), RawValue::Address("GKEEPER".into())],
+        ))
+        .expect("parses")
+        .expect("recognised");
+        assert_eq!(exdisp.task_id(), Some(42));
+        assert_eq!(exdisp.keeper(), Some("GKEEPER"));
+
+        let exresolv = parse_event(&raw(
+            ["exresolv", "task"],
+            vec![RawValue::U64(42), RawValue::Bool(true)],
+        ))
+        .expect("parses")
+        .expect("recognised");
+        assert_eq!(exresolv.task_id(), Some(42));
+        assert_eq!(
+            exresolv,
+            EventPayload::ExecutionDisputeResolved {
+                task_id: 42,
+                upheld: true,
+            }
+        );
+
+        let finalize = parse_event(&raw(
+            ["finalize", "reward"],
+            vec![
+                RawValue::Address("GKEEPER".into()),
+                RawValue::U64(42),
+                RawValue::I128(970),
+            ],
+        ))
+        .expect("parses")
+        .expect("recognised");
+        assert_eq!(finalize.task_id(), Some(42));
+        assert_eq!(finalize.keeper(), Some("GKEEPER"));
     }
 }
