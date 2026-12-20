@@ -104,6 +104,20 @@ pub fn parse_event(raw: &RawEvent) -> Result<Option<EventPayload>> {
             asset: symbol_at(v, 2, event_type)?,
             threshold: i128_at(v, 3, event_type)?.into(),
         },
+        EventType::Slashed => EventPayload::Slashed {
+            slash_id: u64_at(v, 0, event_type)?,
+            keeper: address_at(v, 1, event_type)?,
+            amount: i128_at(v, 2, event_type)?.into(),
+            reason: symbol_at(v, 3, event_type)?,
+        },
+        EventType::SlashAppealRaised => EventPayload::SlashAppealRaised {
+            slash_id: u64_at(v, 0, event_type)?,
+            keeper: address_at(v, 1, event_type)?,
+        },
+        EventType::SlashAppealResolved => EventPayload::SlashAppealResolved {
+            slash_id: u64_at(v, 0, event_type)?,
+            upheld: bool_at(v, 1, event_type)?,
+        },
         // Recognised in the type system for the API's sake, but not parseable
         // from the wire yet: the contract's only reputation event today is
         // `reputation_floor_updated` (a different shape), and `RawValue` has
@@ -431,5 +445,59 @@ mod tests {
         let mut event = raw(["reg", "task"], vec![]);
         event.topics = vec!["reg".into()];
         assert!(parse_event(&event).expect("no error").is_none());
+    }
+
+    #[test]
+    fn slashing_and_appeal_events_round_trip() {
+        let slashed = parse_event(&raw(
+            ["slash", "stake"],
+            vec![
+                RawValue::U64(3),
+                RawValue::Address("GKEEPER".into()),
+                RawValue::I128(50_000),
+                RawValue::Symbol("late".into()),
+            ],
+        ))
+        .expect("parses")
+        .expect("recognised");
+        assert_eq!(slashed.keeper(), Some("GKEEPER"));
+        assert_eq!(
+            slashed,
+            EventPayload::Slashed {
+                slash_id: 3,
+                keeper: "GKEEPER".into(),
+                amount: I128(50_000),
+                reason: "late".into(),
+            }
+        );
+
+        let appeal = parse_event(&raw(
+            ["appeal", "stake"],
+            vec![RawValue::U64(3), RawValue::Address("GKEEPER".into())],
+        ))
+        .expect("parses")
+        .expect("recognised");
+        assert_eq!(appeal.keeper(), Some("GKEEPER"));
+        assert_eq!(
+            appeal,
+            EventPayload::SlashAppealRaised {
+                slash_id: 3,
+                keeper: "GKEEPER".into(),
+            }
+        );
+
+        let resolved = parse_event(&raw(
+            ["resolve", "stake"],
+            vec![RawValue::U64(3), RawValue::Bool(true)],
+        ))
+        .expect("parses")
+        .expect("recognised");
+        assert_eq!(
+            resolved,
+            EventPayload::SlashAppealResolved {
+                slash_id: 3,
+                upheld: true,
+            }
+        );
     }
 }
