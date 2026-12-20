@@ -140,18 +140,35 @@ pub struct GovernanceContract;
 #[contractimpl]
 impl GovernanceContract {
     /// Initialize the governance contract with its dependencies and default parameters.
+    ///
+    /// Requires authorization from `admin` and validates that:
+    /// - `kprs_token != registry` (prevents misconfiguration)
+    /// - `token_client.total_supply() > 0` (ensures token contract is properly initialized)
     pub fn initialize(
         env: Env,
         admin: Address,
         kprs_token: Address,
         registry: Address,
     ) -> Result<(), GovernanceError> {
+        // Require admin authorization before writing any state
+        admin.require_auth();
+
         if env.storage().instance().has(&DataKey::Initialized) {
             return Err(GovernanceError::AlreadyInitialized);
         }
 
+        // Validate that kprs_token and registry are distinct addresses
+        if kprs_token == registry {
+            return Err(GovernanceError::InvalidParameterValue);
+        }
+
         let token_client = governance_token::GovernanceTokenClient::new(&env, &kprs_token);
         let total_supply = token_client.total_supply();
+
+        // Verify token contract is functional and initialized (total_supply > 0)
+        if total_supply <= 0 {
+            return Err(GovernanceError::InvalidParameterValue);
+        }
 
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage()

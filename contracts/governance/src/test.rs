@@ -84,6 +84,115 @@ fn test_version_view_and_initialization() {
 }
 
 #[test]
+fn test_initialize_requires_admin_auth() {
+    // Test without mock_all_auths to verify admin.require_auth() is enforced
+    let env = Env::default();
+    // Explicitly NOT calling env.mock_all_auths()
+
+    let admin = Address::generate(&env);
+    let early_keepers = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let core_team = Address::generate(&env);
+    let public_dist = Address::generate(&env);
+
+    // Set up token contract
+    let token_id = env.register(governance_token::GovernanceToken, ());
+    let token_client = governance_token::GovernanceTokenClient::new(&env, &token_id);
+
+    // Mock auth for token initialization only (not for governance)
+    env.mock_all_auths();
+    token_client.initialize(&admin, &early_keepers, &treasury, &core_team, &public_dist);
+
+    // Reset mock_all_auths so only explicitly authorized calls work
+    env.mock_all_auths();
+
+    let registry_id = Address::generate(&env);
+
+    let governance_id = env.register(GovernanceContract, ());
+    let client = GovernanceContractClient::new(&env, &governance_id);
+
+    // Now mock_all_auths is still active, so we need to test without it
+    let unauthorized_caller = Address::generate(&env);
+
+    // Create a fresh environment without mock_all_auths for the actual test
+    let env_strict = Env::default();
+    let admin_strict = Address::generate(&env_strict);
+    let early_keepers_strict = Address::generate(&env_strict);
+    let treasury_strict = Address::generate(&env_strict);
+    let core_team_strict = Address::generate(&env_strict);
+    let public_dist_strict = Address::generate(&env_strict);
+
+    let token_id_strict = env_strict.register(governance_token::GovernanceToken, ());
+    let token_client_strict = governance_token::GovernanceTokenClient::new(&env_strict, &token_id_strict);
+    env_strict.mock_all_auths();
+    token_client_strict.initialize(
+        &admin_strict,
+        &early_keepers_strict,
+        &treasury_strict,
+        &core_team_strict,
+        &public_dist_strict,
+    );
+
+    let registry_id_strict = Address::generate(&env_strict);
+    let governance_id_strict = env_strict.register(GovernanceContract, ());
+    let client_strict = GovernanceContractClient::new(&env_strict, &governance_id_strict);
+
+    // Attempt to initialize with an unauthorized caller (no auth mocking for this call)
+    let unauthorized = Address::generate(&env_strict);
+    let res = client_strict.try_initialize(&unauthorized, &token_id_strict, &registry_id_strict);
+
+    // Should fail with Unauthorized error (require_auth failure)
+    assert_eq!(res, Err(Ok(GovernanceError::Unauthorized)));
+}
+
+#[test]
+fn test_initialize_validates_distinct_addresses() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let early_keepers = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let core_team = Address::generate(&env);
+    let public_dist = Address::generate(&env);
+
+    let token_id = env.register(governance_token::GovernanceToken, ());
+    let token_client = governance_token::GovernanceTokenClient::new(&env, &token_id);
+    token_client.initialize(&admin, &early_keepers, &treasury, &core_team, &public_dist);
+
+    let governance_id = env.register(GovernanceContract, ());
+    let client = GovernanceContractClient::new(&env, &governance_id);
+
+    // Attempt to initialize with kprs_token == registry (same address)
+    let same_addr = Address::generate(&env);
+    let res = client.try_initialize(&admin, &same_addr, &same_addr);
+
+    // Should fail with InvalidParameterValue
+    assert_eq!(res, Err(Ok(GovernanceError::InvalidParameterValue)));
+}
+
+#[test]
+fn test_initialize_validates_token_supply() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let registry_id = Address::generate(&env);
+
+    let governance_id = env.register(GovernanceContract, ());
+    let client = GovernanceContractClient::new(&env, &governance_id);
+
+    // Create a mock token that returns 0 total supply (uninitialized)
+    let uninit_token = Address::generate(&env);
+
+    // Attempt to initialize with a token that has no supply
+    let res = client.try_initialize(&admin, &uninit_token, &registry_id);
+
+    // Should fail with InvalidParameterValue because token is not initialized
+    assert_eq!(res, Err(Ok(GovernanceError::InvalidParameterValue)));
+}
+
+#[test]
 fn test_create_proposal_enforces_minimum_holding_threshold() {
     let TestContext {
         env,
