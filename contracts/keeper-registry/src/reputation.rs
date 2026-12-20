@@ -94,6 +94,15 @@ pub(crate) fn stored_record(e: &Env, keeper: &Address) -> ReputationRecord {
         .unwrap_or_else(ReputationRecord::zero)
 }
 
+pub(crate) fn renew_reputation_ttl(e: &Env, keeper: &Address) {
+    let key = ReputationKey::Keeper(keeper.clone());
+    if e.storage().persistent().has(&key) {
+        e.storage()
+            .persistent()
+            .extend_ttl(&key, REPUTATION_TTL_THRESHOLD, REPUTATION_TTL_LEDGERS);
+    }
+}
+
 pub(crate) fn reputation_floor_bps(e: &Env) -> u32 {
     e.storage()
         .instance()
