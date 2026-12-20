@@ -34,6 +34,10 @@ pub enum DataKey {
     /// truth an indexer's independently-summed `Distributed` events must
     /// agree with once it is caught up.
     TotalDistributed,
+    /// Sum of all currently-unwithdrawn recipient balances. Used to compute
+    /// `unallocated_balance = token.balance(self) - total_unwithdrawn` without
+    /// scanning every recipient.
+    TotalUnwithdrawn,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -188,3 +188,42 @@ fn test_distribute_emits_event_per_recipient() {
     // One `Distributed` event per credited recipient, at minimum.
     assert!(s.env.events().all().len() >= 2);
 }
+
+#[test]
+fn test_distribute_balance_allocates_direct_transfers_without_double_credit() {
+    let s = setup();
+    let r1 = Address::generate(&s.env);
+    let r2 = Address::generate(&s.env);
+    s.treasury.add_recipient(&s.admin, &r1, &1u32);
+    s.treasury.add_recipient(&s.admin, &r2, &1u32);
+
+    // No unallocated balance initially.
+    assert_eq!(
+        s.treasury.try_distribute_balance(&s.admin),
+        Err(Ok(TreasuryError::NoUnallocatedBalance))
+    );
+
+    // Direct push transfer to treasury contract address.
+    let token = token::Client::new(&s.env, &s.token_id);
+    token.transfer(&s.admin, &s.treasury.address, &1_000_000i128);
+    assert_eq!(s.treasury.unallocated_balance(), 1_000_000i128);
+
+    let credited = s.treasury.distribute_balance(&s.admin);
+    assert_eq!(credited, 1_000_000i128);
+    assert_eq!(s.treasury.recipient_balance(&r1), 500_000i128);
+    assert_eq!(s.treasury.recipient_balance(&r2), 500_000i128);
+    assert_eq!(s.treasury.total_unwithdrawn(), 1_000_000i128);
+    assert_eq!(s.treasury.unallocated_balance(), 0i128);
+
+    // Repeating distribute_balance must not double-credit already-allocated balances.
+    assert_eq!(
+        s.treasury.try_distribute_balance(&s.admin),
+        Err(Ok(TreasuryError::NoUnallocatedBalance))
+    );
+    assert_eq!(s.treasury.recipient_balance(&r1), 500_000i128);
+    assert_eq!(s.treasury.recipient_balance(&r2), 500_000i128);
+
+    assert_eq!(s.treasury.withdraw(&r1), 500_000i128);
+    assert_eq!(s.treasury.total_unwithdrawn(), 500_000i128);
+    assert_eq!(s.treasury.unallocated_balance(), 0i128);
+}

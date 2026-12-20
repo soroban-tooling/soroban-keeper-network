@@ -257,6 +257,7 @@ either:
 | `RewardToken` | instance | `Address` | `initialize` | shared instance TTL | no transfer possible |
 | `RecipientList` | instance | `Vec<Address>` | `add_recipient`, `remove_recipient` | shared instance TTL | recipients can no longer be enumerated |
 | `TotalDistributed` | instance | `i128` | `accrue_total_distributed` | shared instance TTL | indexer reconciliation figure lost; no direct fund loss |
+| `TotalUnwithdrawn` | instance | `i128` | `credit_recipient`, `withdraw` | shared instance TTL | `unallocated_balance` calculation would treat unwithdrawn liabilities as unallocated until restored |
 | `RecipientShares(Address)` | persistent | `u32` | `set_recipient_shares` (add/update/remove) | 50,000 / 100,000 on every write via the single helper | no further distributions to that recipient; already-credited balances unaffected |
 | `RecipientBalance(Address)` | persistent | `i128` | `credit_recipient` (distribute), zeroed by `withdraw` | 50,000 / 100,000 on credit; withdrawal zeroes without extending | **FUNDS LOST** — credited balance cannot be withdrawn |
 | `RecipientReceivedTotal(Address)` | persistent | `i128` | `credit_recipient` | 50,000 / 100,000 on every write | informational only — no direct fund loss |

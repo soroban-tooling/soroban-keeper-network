@@ -82,6 +82,63 @@ impl Treasury {
         Ok(())
     }
 
+    // ── distribute_balance ───────────────────────────────────────────────────
+    //
+    // Permissionless: distributes unallocated tokens already held by the
+    // treasury (e.g., swept from KeeperRegistry via `sweep_fees` or `slash`)
+    // pro-rata across registered recipients. Because `TotalUnwithdrawn` is
+    // incremented as each recipient is credited, repeated calls can never
+    // double-credit already-allocated balances.
+
+    pub fn distribute_balance(e: Env, caller: Address) -> Result<i128, TreasuryError> {
+        require_not_paused(&e)?;
+        caller.require_auth();
+
+        let list = recipient_list(&e);
+        if list.is_empty() {
+            return Err(TreasuryError::NoRecipients);
+        }
+
+        let total_shares = total_shares(&e, &list)? as i128;
+        if total_shares == 0 {
+            return Err(TreasuryError::NoRecipients);
+        }
+
+        let token_balance = reward_token(&e)?.balance(&e.current_contract_address());
+        let unallocated = token_balance.saturating_sub(total_unwithdrawn(&e));
+        if unallocated <= 0 {
+            return Err(TreasuryError::NoUnallocatedBalance);
+        }
+
+        bump_instance(&e);
+
+        let mut credited_total: i128 = 0;
+        let mut breakdown: Vec<(Address, i128)> = Vec::new(&e);
+        for recipient in list.iter() {
+            let shares = recipient_shares(&e, &recipient) as i128;
+            if shares == 0 {
+                continue;
+            }
+            let share_amount = unallocated
+                .checked_mul(shares)
+                .ok_or(TreasuryError::ArithmeticOverflow)?
+                / total_shares;
+            breakdown.push_back((recipient.clone(), share_amount));
+            if share_amount == 0 {
+                continue;
+            }
+            credit_recipient(&e, &recipient, share_amount)?;
+            credited_total = credited_total
+                .checked_add(share_amount)
+                .ok_or(TreasuryError::ArithmeticOverflow)?;
+            let running_total = accrue_total_distributed(&e, share_amount)?;
+            emit_distributed(&e, &recipient, share_amount, running_total);
+        }
+
+        emit_balance_distributed(&e, &caller, unallocated, credited_total, &breakdown);
+        Ok(credited_total)
+    }
+
     // ── withdraw ─────────────────────────────────────────────────────────────
     //
     // A recipient pulls its accrued balance. CEI-safe: the balance is zeroed
@@ -99,6 +156,7 @@ impl Treasury {
 
         bump_instance(&e);
         e.storage().persistent().set(&key, &0i128);
+        decrement_total_unwithdrawn(&e, balance)?;
 
         reward_token(&e)?.transfer(&e.current_contract_address(), &recipient, &balance);
         emit_withdrawn(&e, &recipient, balance);
