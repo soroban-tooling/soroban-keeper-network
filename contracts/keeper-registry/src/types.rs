@@ -146,11 +146,11 @@ pub struct Task {
     /// are permissionless, like keepers (design doc §5).
     pub verifier: Option<Address>,
     /// Optional on-chain condition predicate attached at registration
-    /// (`docs/TASK_CONDITIONS_DESIGN.md`). `None` means the task has no
-    /// condition check — execution proceeds based on status and lock window
-    /// alone (the unchanged path). `Some(addr)` means both `claim_task` and
-    /// `execute_task` check the condition before proceeding, rejecting with
-    /// `KeeperError::ConditionFailed` if it returns `false` or panics.
+    /// (`docs/TASK_CONDITIONS_DESIGN.md`). `None` preserves the original claim
+    /// path. `Some(addr)` is evaluated only in `claim_task` (before any claim
+    /// state is written) via `ITaskCondition::is_met(task_id)`; a `false`
+    /// return, error, or panic rejects the claim with
+    /// `KeeperError::ConditionNotMet` and leaves the task `Pending`.
     /// Any address is permitted — conditions are permissionless, like keepers
     /// (design doc §5).
     ///
@@ -168,9 +168,6 @@ pub struct Task {
     /// the `verifier` field (issue 0072) established. If future Soroban SDK
     /// versions change this behavior, a follow-up migration issue will be filed
     /// with the new findings.
-    /// Optional on-chain predicate evaluated before a claim is written.
-    /// `None` preserves the original claim path. A configured condition must
-    /// implement `ITaskCondition`; false or failed calls reject the claim.
     pub condition: Option<Address>,
 }
 
