@@ -1,7 +1,7 @@
 //! Administrative entry points: configuration, the pause switch, fee and
 //! treasury control, and the upgrade hook.
 
-use soroban_sdk::{contractimpl, log, Address, BytesN, Env};
+use soroban_sdk::{contractimpl, Address, BytesN, Env};
 
 use crate::constants::MAX_REPUTATION_FLOOR_BPS;
 use crate::errors::KeeperError;
@@ -190,7 +190,6 @@ impl KeeperRegistry {
 
         e.deployer()
             .update_current_contract_wasm(new_wasm_hash.clone());
-        log!(&e, "Contract upgraded by {} to {:?}", admin, new_wasm_hash);
         Ok(())
     }
     // ── sweep_fees ────────────────────────────────────────────────────────────

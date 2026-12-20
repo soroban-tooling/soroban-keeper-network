@@ -296,10 +296,16 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Download WASM artifact
+      - name: Download keeper-registry WASM artifact
         uses: actions/download-artifact@v8
         with:
           name: keeper-registry-wasm
+          path: wasm
+
+      - name: Download treasury WASM artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: treasury-wasm
           path: wasm
 
       - name: Install wasm-opt
@@ -311,41 +317,57 @@ jobs:
 
       - name: Optimize and report
         run: |
-          RAW=wasm/keeper_registry.wasm
           # Soroban contracts are built against a WASM target that emits
           # bulk-memory and sign-extension instructions. wasm-opt rejects both
           # unless the features are enabled explicitly, so these flags are
           # required, not tuning. `stellar contract optimize` passes the same set.
-          wasm-opt -Oz --strip-debug \
-            --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
-            "$RAW" -o optimized.wasm
-          raw_bytes=$(stat -c%s "$RAW")
-          opt_bytes=$(stat -c%s optimized.wasm)
+          WASM_OPT_FLAGS="-Oz --strip-debug --enable-bulk-memory --enable-sign-ext --enable-mutable-globals"
+
+          RAW_REG=wasm/keeper_registry.wasm
+          OPT_REG=keeper_registry.optimized.wasm
+          wasm-opt $WASM_OPT_FLAGS "$RAW_REG" -o "$OPT_REG"
+          raw_reg_bytes=$(stat -c%s "$RAW_REG")
+          opt_reg_bytes=$(stat -c%s "$OPT_REG")
+
+          RAW_TREAS=wasm/keeper_treasury.wasm
+          OPT_TREAS=keeper_treasury.optimized.wasm
+          wasm-opt $WASM_OPT_FLAGS "$RAW_TREAS" -o "$OPT_TREAS"
+          raw_treas_bytes=$(stat -c%s "$RAW_TREAS")
+          opt_treas_bytes=$(stat -c%s "$OPT_TREAS")
 
           # Baseline is the last-known-good optimized size, committed at
           # .github/wasm-size-baseline.txt (see docs/CI.md for the update
           # process). Comparing against it turns this from "here is a number"
           # into "here is whether this PR moved the needle."
           baseline_bytes=$(grep -o '^[0-9]\+' .github/wasm-size-baseline.txt)
-          delta=$((opt_bytes - baseline_bytes))
+          delta=$((opt_reg_bytes - baseline_bytes))
           # Integer percentage (rounds toward zero), one decimal place, no bc/python dependency.
           delta_pct_x10=$((delta * 1000 / baseline_bytes))
           delta_pct_whole=$((delta_pct_x10 / 10))
           delta_pct_frac=$((delta_pct_x10 % 10))
           if [ "$delta_pct_frac" -lt 0 ]; then delta_pct_frac=$((-delta_pct_frac)); fi
 
+          # Target threshold for keeper-treasury (optimized bytes).
+          treasury_threshold_bytes=30720
+          treasury_delta=$((opt_treas_bytes - treasury_threshold_bytes))
+
           {
             echo "### Contract WASM size"
             echo
-            echo "| Build | Bytes | KiB |"
-            echo "|-------|-------|-----|"
-            printf '| release | %s | %s |\n' "$raw_bytes" "$((raw_bytes / 1024))"
-            printf '| release + wasm-opt -Oz | %s | %s |\n' "$opt_bytes" "$((opt_bytes / 1024))"
+            echo "| Contract | Build | Bytes | KiB |"
+            echo "|----------|-------|-------|-----|"
+            printf '| `keeper-registry` | release | %s | %s |\n' "$raw_reg_bytes" "$((raw_reg_bytes / 1024))"
+            printf '| `keeper-registry` | release + wasm-opt -Oz | %s | %s |\n' "$opt_reg_bytes" "$((opt_reg_bytes / 1024))"
+            printf '| `keeper-treasury` | release | %s | %s |\n' "$raw_treas_bytes" "$((raw_treas_bytes / 1024))"
+            printf '| `keeper-treasury` | release + wasm-opt -Oz | %s | %s |\n' "$opt_treas_bytes" "$((opt_treas_bytes / 1024))"
             echo
             echo "The optimized figure is what actually gets deployed to the network."
             echo
-            printf 'Baseline (`.github/wasm-size-baseline.txt`): **%s bytes**. Delta: **%+d bytes (%+d.%d%%)**.\n' \
+            printf '`keeper-registry` baseline (`.github/wasm-size-baseline.txt`): **%s bytes**. Delta: **%+d bytes (%+d.%d%%)**.\n' \
               "$baseline_bytes" "$delta" "$delta_pct_whole" "$delta_pct_frac"
+            echo
+            printf '`keeper-treasury` target threshold: **%s bytes**. Delta: **%+d bytes**.\n' \
+              "$treasury_threshold_bytes" "$treasury_delta"
             echo
             # 5% is picked because ordinary incremental changes (a new field,
             # an extra check) move the optimized binary by a small fraction
@@ -354,7 +376,10 @@ jobs:
             # debug info or an unintended dependency leaking into release).
             # Advisory only, per this job's continue-on-error policy.
             if [ "$delta_pct_x10" -ge 50 ]; then
-              echo "**:warning: WASM size grew by more than 5% relative to the baseline.** If this is intentional, update \`.github/wasm-size-baseline.txt\` per \`docs/CI.md\` before merging."
+              echo "**:warning: `keeper-registry` WASM size grew by more than 5% relative to the baseline.** If this is intentional, update \`.github/wasm-size-baseline.txt\` per \`docs/CI.md\` before merging."
+            fi
+            if [ "$opt_treas_bytes" -gt "$treasury_threshold_bytes" ]; then
+              echo "**:warning: `keeper-treasury` WASM size exceeded target threshold (${treasury_threshold_bytes} bytes).**"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
