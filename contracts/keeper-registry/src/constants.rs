@@ -145,6 +145,17 @@ pub const MAX_BATCH_READ: u32 = 50;
 /// below this cap. See `docs/BATCH_OPERATIONS.md` §4.
 pub const MAX_BATCH_SIZE: u32 = 50;
 
+/// Maximum aggregate `calldata` bytes across all entries in a single
+/// [`KeeperRegistry::batch_register_tasks`] call (issue #1012).
+///
+/// While each task is individually capped at [`MAX_CALLDATA_LEN`] (1 KiB) and
+/// entry count at [`MAX_BATCH_SIZE`] (50), allowing 50 full 1 KiB payloads in
+/// one transaction would write ~50 KiB of calldata alone before task metadata,
+/// token transfers, and events. Capping aggregate calldata at 16 KiB keeps
+/// worst-case batch transactions safely inside Soroban per-tx write-byte and
+/// CPU limits.
+pub const MAX_BATCH_CALLDATA_BYTES: u32 = 16_384;
+
 /// Ledgers close roughly every 5 seconds on Stellar. Used only to sanity-check
 /// that a task's storage outlives its deadline; a conservative estimate is
 /// correct here because over-estimating the ledger rate over-provisions TTL.

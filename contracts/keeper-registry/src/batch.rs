@@ -60,6 +60,7 @@ impl KeeperRegistry {
         // cross-contract token transfer first.
         let min_reward = min_reward_floor(&e);
         let mut total_reward: i128 = 0;
+        let mut total_calldata_bytes: u32 = 0;
         for params in tasks.iter() {
             validate_task_params(
                 &e,
@@ -71,6 +72,12 @@ impl KeeperRegistry {
                 params.lock_ledgers,
                 &params.condition,
             )?;
+            total_calldata_bytes = total_calldata_bytes
+                .checked_add(params.calldata.len())
+                .ok_or(KeeperError::CalldataTooLarge)?;
+            if total_calldata_bytes > MAX_BATCH_CALLDATA_BYTES {
+                return Err(KeeperError::CalldataTooLarge);
+            }
             total_reward = total_reward
                 .checked_add(params.reward)
                 .ok_or(KeeperError::ArithmeticOverflow)?;

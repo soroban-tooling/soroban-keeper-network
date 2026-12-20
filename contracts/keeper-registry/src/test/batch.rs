@@ -347,3 +347,40 @@ fn test_batch_register_tasks_are_all_owned_by_the_authorizing_owner() {
         Err(Ok(KeeperError::NotTaskOwner))
     );
 }
+
+#[test]
+fn test_batch_register_bounds_aggregate_calldata_bytes() {
+    let s = setup();
+    let token = token::Client::new(&s.env, &s.token_id);
+    // Mint enough reward to cover 17 tasks of 1_000_000 each.
+    token::StellarAssetClient::new(&s.env, &s.token_id).mint(&s.admin, &20_000_000i128);
+
+    // 16 entries * 1024 bytes = 16_384 bytes (exactly MAX_BATCH_CALLDATA_BYTES) -> allowed.
+    let mut at_limit = Vec::new(&s.env);
+    let max_payload = Bytes::from_slice(&s.env, &[0xAB; MAX_CALLDATA_LEN as usize]);
+    for _ in 0..16 {
+        at_limit.push_back(BatchTaskParams {
+            calldata: max_payload.clone(),
+            ..batch_entry(&s.env, 1_000_000i128)
+        });
+    }
+    let ids = s
+        .registry
+        .batch_register_tasks(&s.admin, &at_limit, &16_000_000i128);
+    assert_eq!(ids.len(), 16);
+
+    // Adding 1 more byte pushes aggregate to MAX_BATCH_CALLDATA_BYTES + 1 -> rejected atomically.
+    let mut over_limit = at_limit;
+    over_limit.push_back(BatchTaskParams {
+        calldata: Bytes::from_slice(&s.env, &[0xCD; 1]),
+        ..batch_entry(&s.env, 1_000_000i128)
+    });
+    let balance_before = token.balance(&s.registry.address);
+    assert_eq!(
+        s.registry
+            .try_batch_register_tasks(&s.admin, &over_limit, &17_000_000i128),
+        Err(Ok(KeeperError::CalldataTooLarge))
+    );
+    assert_eq!(token.balance(&s.registry.address), balance_before);
+    assert_eq!(s.registry.task_count(), 16);
+}
