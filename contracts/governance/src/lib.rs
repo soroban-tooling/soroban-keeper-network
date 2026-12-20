@@ -1,12 +1,19 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, vec, Address, BytesN, Env, IntoVal,
-    Symbol, Val,
+    contract, contractclient, contracterror, contractimpl, contracttype, vec, Address, BytesN, Env,
+    IntoVal, Symbol, Val,
 };
 
 pub mod events;
 pub use events::*;
+
+#[contractclient(name = "GovernanceTokenClient")]
+pub trait GovernanceTokenInterface {
+    fn total_supply(env: Env) -> i128;
+    fn balance(env: Env, id: Address) -> i128;
+    fn balance_at(env: Env, id: Address, ledger: u32) -> i128;
+}
 
 pub const VERSION: u32 = 1;
 pub const ONE_TOKEN: i128 = 10_000_000; // 10^7 stroops (7 decimals)
@@ -150,7 +157,7 @@ impl GovernanceContract {
             return Err(GovernanceError::AlreadyInitialized);
         }
 
-        let token_client = governance_token::GovernanceTokenClient::new(&env, &kprs_token);
+        let token_client = GovernanceTokenClient::new(&env, &kprs_token);
         let total_supply = token_client.total_supply();
 
         env.storage().instance().set(&DataKey::Admin, &admin);
@@ -802,7 +809,7 @@ impl GovernanceContract {
             .get(&DataKey::KprsToken)
             .ok_or(GovernanceError::NotInitialized)?;
 
-        let token_client = governance_token::GovernanceTokenClient::new(env, &token_addr);
+        let token_client = GovernanceTokenClient::new(env, &token_addr);
         Ok(token_client.balance(account))
     }
 
@@ -817,7 +824,7 @@ impl GovernanceContract {
             .get(&DataKey::KprsToken)
             .ok_or(GovernanceError::NotInitialized)?;
 
-        let token_client = governance_token::GovernanceTokenClient::new(env, &token_addr);
+        let token_client = GovernanceTokenClient::new(env, &token_addr);
         Ok(token_client.balance_at(account, &ledger))
     }
 
