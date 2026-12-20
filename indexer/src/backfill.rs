@@ -153,12 +153,18 @@ impl<S: EventSource> Backfiller<S> {
             let outcome = self.ingestor.ingest_batch(&page.events).await?;
             report.absorb(outcome);
 
-            // Advance by the page width rather than by the highest ledger that
-            // happened to contain an event: a range with no events still has
-            // to be marked as scanned, or the walk would never terminate.
-            let scanned_through = page
-                .latest_ledger_scanned
-                .max(next.saturating_add(self.page_size - 1).min(tip));
+            // Never trust a reported `latest_ledger_scanned` beyond the end of
+            // the requested window when advancing the checkpoint: if the RPC
+            // returns a truncated page while reporting a tip further ahead,
+            // jumping to that tip would permanently skip unreturned events.
+            let window_end = next.saturating_add(self.page_size - 1).min(tip);
+            let is_potentially_truncated = page.events.len() >= self.page_size as usize;
+            let scanned_through = if is_potentially_truncated {
+                let max_event_ledger = page.events.iter().map(|e| e.ledger).max().unwrap_or(next);
+                max_event_ledger.min(window_end).max(next)
+            } else {
+                window_end
+            };
 
             report.last_ledger = scanned_through;
             self.ingestor
@@ -828,5 +834,67 @@ mod tests {
         assert_eq!(snapshot.latest_known_ledger, Some(320));
         assert_eq!(snapshot.lag_ledgers(), Some(0));
         assert_eq!(snapshot.cycles, 1);
+    }
+
+    struct TruncatedPageSource {
+        tip: u32,
+        events: Vec<RawEvent>,
+    }
+
+    impl EventSource for TruncatedPageSource {
+        async fn get_events(
+            &self,
+            _contract_id: &str,
+            start_ledger: u32,
+            limit: u32,
+        ) -> Result<crate::rpc::EventPage> {
+            let matching: Vec<RawEvent> = self
+                .events
+                .iter()
+                .filter(|e| e.ledger >= start_ledger && e.ledger <= self.tip)
+                .take(limit as usize)
+                .cloned()
+                .collect();
+            Ok(crate::rpc::EventPage {
+                events: matching,
+                // Simulate RPC reporting tip N+100 even though page is truncated at ledger N.
+                latest_ledger_scanned: self.tip,
+            })
+        }
+
+        async fn latest_ledger(&self) -> Result<u32> {
+            Ok(self.tip)
+        }
+    }
+
+    #[tokio::test]
+    async fn truncated_page_does_not_skip_checkpoint_to_reported_tip() {
+        let ev1 = RawEvent {
+            ledger: 100,
+            ledger_close_time: 1_000,
+            tx_hash: "tx1".into(),
+            event_index: 0,
+            topics: vec!["exp".into(), "task".into()],
+            values: vec![crate::rpc::RawValue::U64(1)],
+        };
+        let ev2 = RawEvent {
+            ledger: 150,
+            ledger_close_time: 1_500,
+            tx_hash: "tx2".into(),
+            event_index: 0,
+            topics: vec!["exp".into(), "task".into()],
+            values: vec![crate::rpc::RawValue::U64(2)],
+        };
+        let source = TruncatedPageSource {
+            tip: 200,
+            events: vec![ev1, ev2],
+        };
+        // page_size = 1 forces truncation on the first page while RPC reports latest_ledger_scanned = 200.
+        let store = Store::connect("sqlite::memory:").await.expect("store");
+        let backfiller = Backfiller::new(source, Ingestor::new(store), "CCONTRACT", 1);
+        let report = backfiller.run_to_tip(100).await.expect("run_to_tip");
+
+        assert_eq!(report.stored, 2, "must not skip ev2 at ledger 150");
+        assert_eq!(report.last_ledger, 200);
     }
 }
