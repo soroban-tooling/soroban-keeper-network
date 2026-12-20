@@ -888,3 +888,12 @@ The full end-to-end flow is traceable on-chain: register → claim → execute, 
 - Explore the [Keeper Bot V2 design](./KEEPER_BOT_V2_DESIGN.md) for how keeper bots monitor and execute oracle-conditioned tasks
 - Review [BATCH_OPERATIONS.md](./BATCH_OPERATIONS.md) if you need to register many tasks at once
 - Check [VERIFIER_DESIGN.md](./VERIFIER_DESIGN.md) if you want to add custom proof verification on top of oracle conditions
+
+---
+
+## E25 Oracle & Condition Alignment Notes
+
+- **Evaluation timing:** Condition predicates implement `ITaskCondition::is_met(env, task_id) -> bool` and are evaluated during `claim_task` (and read-only in `is_claimable`), not `execute_task`.
+- **Staleness & unavailability:** Both `price-threshold` (`StalePriceData = 3`, `OracleCallFailed = 2`) and `oracle-deviation` (`InvalidMaxAge = 3`, `PriceUnavailable = 4`) fail closed when feeds are stale or unavailable, causing `claim_task` to reject with `KeeperError::ConditionNotMet`.
+- **Error codes:** See [`ERRORS.md`](./ERRORS.md) for the complete `DeviationError` and `ConditionError` reference tables.
+- **Pending E25 work:** Composite AND/OR condition wrappers and Reflector fallback/circuit-breaker adapters remain tracked as separate contract PRs.

@@ -934,3 +934,13 @@ registry ABI.
 - Reference oracle condition implementations; E11 is specified separately in
   [`ORACLE_DESIGN.md`](ORACLE_DESIGN.md).
 - In-place migration tooling for deployed pre-VERSION-6 task records.
+
+## 7. E25 status & condition contracts
+
+- **Canonical interface:** `KeeperRegistry::claim_task` and `KeeperRegistry::is_claimable` invoke `ITaskCondition::is_met(env: Env, task_id: u64) -> bool` exclusively (never in `execute_task`). Errors, missing contracts, and panics fail closed to `KeeperError::ConditionNotMet`.
+- **Implemented condition contracts:**
+  - `contracts/conditions/time-window` — gates claims to a configured `[start, end)` window (`ConditionError`: `AlreadyInitialized = 1`, `InvalidWindow = 2`).
+  - `contracts/conditions/price-threshold` — checks an oracle price against a threshold (`ConditionError`: `NotInitialized = 1`, `OracleCallFailed = 2`, `StalePriceData = 3`).
+  - `contracts/conditions/oracle-deviation` — compares live oracle price against an immutable reference price (`DeviationError`: `AlreadyInitialized = 1`, `InvalidBasisPoints = 2`, `InvalidMaxAge = 3`, `PriceUnavailable = 4`, `NotInitialized = 5`).
+- **Pending E25 follow-ups:** composite `AndCondition` / `OrCondition` contracts, per-task condition mapping unification across all condition crates, and Reflector circuit-breaker / fallback adapters.
+- **Error reference:** all condition error enums are documented in [`ERRORS.md`](ERRORS.md).
