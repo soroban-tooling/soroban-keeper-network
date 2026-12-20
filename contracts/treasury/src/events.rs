@@ -70,6 +70,21 @@ pub fn emit_distribution(
     );
 }
 
+/// One per successful `distribute_balance` call, distinguishing push-swept
+/// balance distributions from pull-funded `distribute` calls.
+pub fn emit_balance_distributed(
+    e: &Env,
+    caller: &Address,
+    unallocated: i128,
+    credited: i128,
+    breakdown: &Vec<(Address, i128)>,
+) {
+    e.events().publish(
+        (symbol_short!("bdist"), symbol_short!("total")),
+        (caller.clone(), unallocated, credited, breakdown.clone()),
+    );
+}
+
 pub fn emit_withdrawn(e: &Env, recipient: &Address, amount: i128) {
     e.events().publish(
         (symbol_short!("wdraw"), symbol_short!("recip")),

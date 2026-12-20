@@ -106,6 +106,7 @@ Source: [`contracts/treasury/src/errors.rs`](../contracts/treasury/src/errors.rs
 | `10` | `NoRewardsAvailable` | `withdraw` was called by a recipient with a zero withdrawable balance. | `withdraw` | Wait until `distribute` credits rewards to this recipient before calling `withdraw`. |
 | `11` | `ArithmeticOverflow` | A checked arithmetic operation would overflow or underflow during share summation, distribution, or balance crediting. | `add_recipient`, `update_recipient_shares`, `distribute` | Check recipient share totals and distribution amount bounds before retrying. |
 | `12` | `TooManyRecipients` | `add_recipient` would exceed `MAX_RECIPIENTS`. | `add_recipient` | Remove an existing recipient via `remove_recipient` before adding a new one. |
+| `13` | `NoUnallocatedBalance` | `distribute_balance` was called when the treasury has no unallocated tokens available to distribute. | `distribute_balance` | Sweep fees or transfer tokens to the treasury before retrying `distribute_balance`. |
 
 ---
 
