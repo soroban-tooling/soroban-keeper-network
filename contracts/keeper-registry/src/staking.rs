@@ -400,6 +400,7 @@ impl KeeperRegistry {
             );
 
             reward_token(&e)?.transfer(&admin, &e.current_contract_address(), &record.amount);
+            revert_slash_history(&e, &record.keeper, record.amount);
         }
 
         emit_slash_appeal_resolved(&e, slash_id, uphold_appeal);
@@ -557,6 +558,9 @@ impl KeeperRegistry {
 
         if forfeited > 0 {
             accrue_fee(&e, forfeited)?;
+        }
+        if uphold_dispute {
+            crate::reputation::revert_success(&e, &keeper);
         }
 
         emit_execution_dispute_resolved(&e, task_id, uphold_dispute);
