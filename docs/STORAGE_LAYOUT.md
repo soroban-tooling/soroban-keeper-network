@@ -23,7 +23,7 @@ Two mechanics matter here:
 So the lever this repo has is: which fields get re-serialized on writes they
 don't need, and does the field count justify a second entry's fixed overhead.
 
-## Current persisted `Task` record (contract VERSION 6)
+## Current persisted `Task` record (contract VERSION 7)
 
 `DataKey::Task(task_id)` stores one `Task` value with the following fields:
 
@@ -60,7 +60,7 @@ compatibility signal; an in-place WASM update alone is not a migration.
 ## Q1 — Is `claim_ledger` (or any field) redundant?
 
 **No.** `claim_ledger` is read every time `lock_expired` is evaluated
-(`contracts/keeper-registry/src/lib.rs`, `lock_expired`), and that happens on
+(`contracts/keeper-registry/src/internal.rs`, `lock_expired`), and that happens on
 every subsequent `claim_task` or `cancel_task` call against an already-claimed
 task — not just once. A second keeper attempting to re-claim (or the owner
 attempting to cancel) five ledgers after the first claim needs the exact same
@@ -84,7 +84,7 @@ expiry, `ttl_ledgers`/`lock_ledgers` by `save_task`'s `extend_ttl` and
 
 **Yes, for the write side — this is the one worth acting on.**
 
-`save_task` (`contracts/keeper-registry/src/lib.rs:375`) unconditionally
+`save_task` (`contracts/keeper-registry/src/internal.rs`) unconditionally
 re-writes the *entire* `Task` struct, including `calldata` (up to
 `MAX_CALLDATA_LEN` = 1024 bytes) and `task_type`, on every lifecycle
 mutation. Checking each caller of `save_task`:
@@ -129,6 +129,10 @@ in its own scoped issue with migration analysis, not decided here.
 [0204-task-storage-hot-cold-split.md](../.github/backlog/issues/0204-task-storage-hot-cold-split.md).
 
 ## Q3 — Where should the E04 verifier field live, once it exists?
+
+*(Historical survey note: `Task.verifier: Option<Address>` has since been
+implemented directly on `Task`, as shown in the table above. The analysis below
+is preserved for context.)*
 
 This repo has not yet implemented the verifier field (`docs/VERIFIER_DESIGN.md`
 is a proposed design; `Task` has no `verifier` field today). Answering
@@ -261,6 +265,25 @@ either:
 | `RecipientBalance(Address)` | persistent | `i128` | `credit_recipient` (distribute), zeroed by `withdraw` | 50,000 / 100,000 on credit; withdrawal zeroes without extending | **FUNDS LOST** — credited balance cannot be withdrawn |
 | `RecipientReceivedTotal(Address)` | persistent | `i128` | `credit_recipient` | 50,000 / 100,000 on every write | informational only — no direct fund loss |
 <!-- END TREASURY KEY MATRIX -->
+
+## Governance keys (`contracts/governance/src/lib.rs`)
+
+| Key | Storage | Value | TTL policy |
+| --- | --- | --- | --- |
+| `Admin` | instance | `Address` | shared instance TTL (`100_000` / `300_000`) |
+| `Initialized` | instance | `bool` | shared instance TTL (`100_000` / `300_000`) |
+| `KprsToken` | instance | `Address` | shared instance TTL (`100_000` / `300_000`) |
+| `Registry` | instance | `Address` | shared instance TTL (`100_000` / `300_000`) |
+| `Treasury` | instance | `Address` | shared instance TTL (`100_000` / `300_000`) |
+| `ProposalThreshold` | instance | `i128` | shared instance TTL (`100_000` / `300_000`) |
+| `VotingPeriod` | instance | `u32` | shared instance TTL (`100_000` / `300_000`) |
+| `TimelockDelay` | instance | `u32` | shared instance TTL (`100_000` / `300_000`) |
+| `QuorumBps` | instance | `u32` | shared instance TTL (`100_000` / `300_000`) |
+| `ProposalCount` | instance | `u64` | shared instance TTL (`100_000` / `300_000`) |
+| `TotalSupply` | instance | `i128` | shared instance TTL (`100_000` / `300_000`) |
+| `Proposal(u64)` | persistent | `Proposal` | `PERSISTENT_BUMP_THRESHOLD` `100_000` / `PERSISTENT_BUMP_LEDGERS` `300_000` on every write |
+| `Vote(u64, Address)` | persistent | `VoteRecord` | `PERSISTENT_BUMP_THRESHOLD` `100_000` / `PERSISTENT_BUMP_LEDGERS` `300_000` on vote |
+| `VoterPower(u64, Address)` | persistent | `i128` | reserved key (unused on current `main`) |
 
 ## Expiry-loses-funds entries, behaviourally verified
 
