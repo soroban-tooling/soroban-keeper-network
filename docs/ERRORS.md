@@ -85,6 +85,8 @@ Source: [`contracts/keeper-registry/src/errors.rs`](../contracts/keeper-registry
 | Code | Variant | Meaning | Returned by | Caller reaction |
 | ---: | --- | --- | --- | --- |
 | `40` | `ConditionNotMet` | The task's attached condition contract returned `false` or failed to evaluate. The task remains in its previous claimable state. | `claim_task` | Monitor the underlying condition (e.g., time window or oracle price) and retry `claim_task` once the condition is satisfied. |
+| `41` | `TooManyPendingCredits` | `execute_task` would exceed `MAX_PENDING_CREDITS` pending execution credits even after finalizing matured credits. | `execute_task` | Withdraw finalized rewards or resolve open disputes before executing additional tasks. |
+| `42` | `InvalidDestination` | `sweep_fees` or `slash` received the registry's own address or the reward token contract address as `treasury`. | `sweep_fees`, `slash` | Pass a valid external treasury or recipient address and resubmit. |
 
 ---
 

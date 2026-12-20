@@ -737,3 +737,33 @@ fn test_full_pending_list_finalizes_matured_credits_before_appending() {
         i128::from(MAX_PENDING_CREDITS) * 970
     );
 }
+
+#[test]
+fn test_slash_rejects_self_and_token_destinations() {
+    let s = setup();
+    let keeper = Address::generate(&s.env);
+    stake(&s, &keeper, 500_000i128);
+
+    assert_eq!(
+        s.registry.try_slash(
+            &s.admin,
+            &keeper,
+            &100_000i128,
+            &symbol_short!("bad"),
+            &s.registry.address
+        ),
+        Err(Ok(KeeperError::InvalidDestination))
+    );
+    assert_eq!(
+        s.registry.try_slash(
+            &s.admin,
+            &keeper,
+            &100_000i128,
+            &symbol_short!("bad"),
+            &s.token_id
+        ),
+        Err(Ok(KeeperError::InvalidDestination))
+    );
+    assert_eq!(s.registry.keeper_stake(&keeper), 500_000i128);
+    assert_eq!(s.registry.slash_history(&keeper), (0, 0));
+}

@@ -189,6 +189,14 @@ impl KeeperRegistry {
         if amount <= 0 {
             return Err(KeeperError::InvalidReward);
         }
+        let token_addr: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::RewardToken)
+            .ok_or(KeeperError::NotInitialized)?;
+        if treasury == e.current_contract_address() || treasury == token_addr {
+            return Err(KeeperError::InvalidDestination);
+        }
 
         let stake_key = DataKey::KeeperStake(keeper.clone());
         let current_stake = keeper_stake_of(&e, &keeper);
