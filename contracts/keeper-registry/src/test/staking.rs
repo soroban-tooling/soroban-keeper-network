@@ -737,3 +737,65 @@ fn test_full_pending_list_finalizes_matured_credits_before_appending() {
         i128::from(MAX_PENDING_CREDITS) * 970
     );
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// matured_pending_rewards / total_pending_rewards views (issue #1009)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn test_pending_reward_views_empty_keeper() {
+    let s = setup();
+    let keeper = Address::generate(&s.env);
+
+    assert_eq!(s.registry.matured_pending_rewards(&keeper), 0);
+    assert_eq!(s.registry.total_pending_rewards(&keeper), (0, 0, 0));
+}
+
+#[test]
+fn test_pending_reward_views_locked_matured_and_disputed_mix() {
+    let s = setup();
+    s.registry.set_dispute_window(&s.admin, &1_000);
+    let keeper = Address::generate(&s.env);
+
+    // Task 1: will mature after 1_000 ledgers (net = 970).
+    let matured_id = execute_disputed_task(&s, &keeper);
+    // Task 2: disputed before maturing — must be counted in disputed even after unlock_ledger passes (net = 970).
+    let disputed_id = execute_disputed_task(&s, &keeper);
+    s.registry.dispute_execution(&s.admin, &disputed_id);
+
+    // Right after execution: 1 locked, 1 disputed, 0 matured.
+    assert_eq!(s.registry.matured_pending_rewards(&keeper), 0);
+    assert_eq!(s.registry.total_pending_rewards(&keeper), (970, 970, 0));
+
+    // One ledger before unlock: task 1 is still locked.
+    advance(&s.env, 999, 0);
+    assert_eq!(s.registry.matured_pending_rewards(&keeper), 0);
+    assert_eq!(s.registry.total_pending_rewards(&keeper), (970, 970, 0));
+
+    // Execute task 3 here so it remains locked when tasks 1 & 2 reach unlock_ledger (net = 970).
+    let _locked_id = execute_disputed_task(&s, &keeper);
+
+    // Advance 1 ledger: task 1 matures (inclusive boundary), task 2 stays disputed, task 3 stays locked.
+    advance(&s.env, 1, 0);
+    assert_eq!(s.registry.matured_pending_rewards(&keeper), 970);
+    assert_eq!(s.registry.total_pending_rewards(&keeper), (970, 970, 970));
+
+    // Views must be side-effect-free: pending credits and keeper balance unchanged.
+    assert_eq!(s.registry.pending_reward(&keeper).len(), 3);
+    assert_eq!(s.registry.keeper_balance(&keeper), 0);
+    let _ = matured_id;
+}
+
+#[test]
+fn test_pending_reward_views_matured_only() {
+    let s = setup();
+    s.registry.set_dispute_window(&s.admin, &500);
+    let keeper = Address::generate(&s.env);
+
+    execute_disputed_task(&s, &keeper);
+    execute_disputed_task(&s, &keeper);
+    advance(&s.env, 500, 0);
+
+    assert_eq!(s.registry.matured_pending_rewards(&keeper), 1_940);
+    assert_eq!(s.registry.total_pending_rewards(&keeper), (0, 0, 1_940));
+}
