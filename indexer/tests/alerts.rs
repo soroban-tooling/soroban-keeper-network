@@ -293,3 +293,35 @@ fn alert_system_config_builds_manager_from_config() {
     let manager = config.build_manager();
     assert_eq!(manager.active_incidents().len(), 0);
 }
+
+#[tokio::test]
+async fn persisted_alert_incidents_deduplicate_across_restart() {
+    let store = keeper_indexer::store::Store::connect("sqlite::memory:")
+        .await
+        .expect("connect in-memory sqlite");
+
+    let event = at(
+        100,
+        0,
+        EventPayload::ProposalCreated {
+            proposal_id: 77,
+            proposer: PROPOSER.to_string(),
+            eta: 200_000,
+            action: Some("SetFeeBps(300)".to_string()),
+        },
+    );
+
+    // First manager instance fires and persists the incident.
+    let t1 = Arc::new(InMemoryTransport::new());
+    let m1 = AlertManager::with_store(t1.clone(), vec![Box::new(NewProposalRule)], store.clone());
+    let d1 = m1.evaluate(&event).await;
+    assert_eq!(d1.len(), 1);
+    assert_eq!(t1.get_alerts().len(), 1);
+
+    // Simulate restart: brand-new AlertManager with empty in-memory set on the same store.
+    let t2 = Arc::new(InMemoryTransport::new());
+    let m2 = AlertManager::with_store(t2.clone(), vec![Box::new(NewProposalRule)], store.clone());
+    let d2 = m2.evaluate(&event).await;
+    assert_eq!(d2.len(), 0, "replayed event must not duplicate alert");
+    assert_eq!(t2.get_alerts().len(), 0);
+}
