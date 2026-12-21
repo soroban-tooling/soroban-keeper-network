@@ -109,9 +109,7 @@ impl Treasury {
         // crediting a removed recipient. Balance and lifetime-received totals
         // are left untouched: a removed recipient can still `withdraw`
         // whatever it already earned.
-        e.storage()
-            .persistent()
-            .set(&DataKey::RecipientShares(recipient.clone()), &0u32);
+        set_recipient_shares(&e, &recipient, 0);
         validate_recipient_set(&e, &list)?;
 
         emit_recipient_removed(&e, &recipient);

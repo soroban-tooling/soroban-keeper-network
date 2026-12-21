@@ -2,6 +2,7 @@
 
 use soroban_sdk::{contractimpl, Address, Env, Vec};
 
+use crate::constants::*;
 use crate::errors::TreasuryError;
 use crate::events::*;
 use crate::internal::*;
@@ -101,6 +102,19 @@ impl Treasury {
 
         bump_instance(&e);
         e.storage().persistent().set(&key, &0i128);
+        e.storage().persistent().extend_ttl(
+            &key,
+            RECIPIENT_BALANCE_BUMP_THRESHOLD,
+            RECIPIENT_BALANCE_BUMP_LEDGERS,
+        );
+        let received_key = DataKey::RecipientReceivedTotal(recipient.clone());
+        if e.storage().persistent().has(&received_key) {
+            e.storage().persistent().extend_ttl(
+                &received_key,
+                RECIPIENT_BALANCE_BUMP_THRESHOLD,
+                RECIPIENT_BALANCE_BUMP_LEDGERS,
+            );
+        }
 
         reward_token(&e)?.transfer(&e.current_contract_address(), &recipient, &balance);
         emit_withdrawn(&e, &recipient, balance);
