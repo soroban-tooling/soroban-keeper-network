@@ -455,7 +455,7 @@ impl GovernanceContract {
             .checked_add(proposal.votes_against)
             .and_then(|sum| sum.checked_add(proposal.votes_abstain))
             .ok_or(GovernanceError::ArithmeticOverflow)?;
-        let quorum = Self::quorum_threshold(env.clone());
+        let quorum = Self::quorum_threshold(env.clone())?;
 
         if total_votes < quorum {
             proposal.status = ProposalStatus::Defeated;
@@ -660,7 +660,7 @@ impl GovernanceContract {
             .checked_add(proposal.votes_against)
             .and_then(|sum| sum.checked_add(proposal.votes_abstain))
             .ok_or(GovernanceError::ArithmeticOverflow)?;
-        let quorum = Self::quorum_threshold(env);
+        let quorum = Self::quorum_threshold(env)?;
         Ok(total_votes >= quorum)
     }
 
@@ -688,7 +688,7 @@ impl GovernanceContract {
             .checked_add(proposal.votes_against)
             .and_then(|sum| sum.checked_add(proposal.votes_abstain))
             .ok_or(GovernanceError::ArithmeticOverflow)?;
-        let quorum = Self::quorum_threshold(env);
+        let quorum = Self::quorum_threshold(env)?;
         if total_votes < quorum || proposal.votes_for <= proposal.votes_against {
             Ok(ProposalStatus::Defeated)
         } else {
@@ -705,10 +705,12 @@ impl GovernanceContract {
     }
 
     /// Returns the minimum number of voting tokens required for quorum.
-    pub fn quorum_threshold(env: Env) -> i128 {
+    /// Checked multiplication: an overflowing supply/bps combination
+    /// returns `ArithmeticOverflow` instead of trapping.
+    pub fn quorum_threshold(env: Env) -> Result<i128, GovernanceError> {
         let total_supply = Self::total_token_supply(env.clone());
-        let bps = Self::quorum_bps(env) as i128;
-        (total_supply * bps) / 10_000
+        let bps = Self::quorum_bps(env);
+        Self::quorum_from(total_supply, bps)
     }
 
     /// Read an account's KPRS token balance for governance checks.
@@ -855,6 +857,13 @@ impl GovernanceContract {
 }
 
 impl GovernanceContract {
+    fn quorum_from(total_supply: i128, bps: u32) -> Result<i128, GovernanceError> {
+        total_supply
+            .checked_mul(bps as i128)
+            .map(|prod| prod / 10_000)
+            .ok_or(GovernanceError::ArithmeticOverflow)
+    }
+
     fn internal_get_voting_power(env: &Env, account: &Address) -> Result<i128, GovernanceError> {
         let token_addr: Address = env
             .storage()

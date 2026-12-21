@@ -1361,3 +1361,31 @@ fn test_governance_resolve_slash_appeal_funded_by_reserve() {
     assert_eq!(registry_client.keeper_stake(&keepers[1]), 800);
     assert_eq!(registry_client.get_slash(&slash_ids[1]), None);
 }
+
+#[test]
+fn test_quorum_threshold_checked_near_i128_max() {
+    // Ordinary values unchanged.
+    assert_eq!(
+        GovernanceContract::quorum_from(100_000_000 * ONE_TOKEN, 400),
+        Ok(4_000_000 * ONE_TOKEN)
+    );
+    assert_eq!(GovernanceContract::quorum_from(0, 400), Ok(0));
+    // Largest supply that still fits at 400 bps, and one unit past it.
+    let max_ok = i128::MAX / 400;
+    assert_eq!(
+        GovernanceContract::quorum_from(max_ok, 400),
+        Ok(max_ok * 400 / 10_000)
+    );
+    assert_eq!(
+        GovernanceContract::quorum_from(max_ok + 1, 400),
+        Err(GovernanceError::ArithmeticOverflow)
+    );
+    assert_eq!(
+        GovernanceContract::quorum_from(i128::MAX, 2_000),
+        Err(GovernanceError::ArithmeticOverflow)
+    );
+    assert_eq!(
+        GovernanceContract::quorum_from(i128::MAX, 1),
+        Ok(i128::MAX / 10_000)
+    );
+}
