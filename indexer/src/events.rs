@@ -13,6 +13,27 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+/// Where in the chain an event was observed.
+///
+/// Kept on alerts and replay-safe ingestion paths where `(ledger, tx_index,
+/// event_index)` provides a deterministic ordering triple.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct EventCursor {
+    pub ledger: u32,
+    pub tx_index: u32,
+    pub event_index: u32,
+}
+
+impl EventCursor {
+    pub fn new(ledger: u32, tx_index: u32, event_index: u32) -> Self {
+        Self {
+            ledger,
+            tx_index,
+            event_index,
+        }
+    }
+}
+
 /// The discriminant of an [`EventPayload`], usable as a filter without
 /// decoding the payload -- the off-chain equivalent of the contract's
 /// `(verb, noun)` topic pair.
@@ -37,6 +58,11 @@ pub enum EventType {
     Upgraded,
     ReputationUpdated,
     OraclePriceConditionSet,
+    ProposalCreated,
+    VoteCast,
+    ProposalExecuted,
+    ProposalExecutionFailed,
+    ProposalCancelled,
 }
 
 impl EventType {
@@ -64,6 +90,11 @@ impl EventType {
             Self::Upgraded => ("upgrade", "admin"),
             Self::ReputationUpdated => ("update", "reputation"),
             Self::OraclePriceConditionSet => ("oracond", "task"),
+            Self::ProposalCreated => ("proposed", "gov"),
+            Self::VoteCast => ("vote_cast", "gov"),
+            Self::ProposalExecuted => ("proposal_executed", "gov"),
+            Self::ProposalExecutionFailed => ("proposal_exec_failed", "gov"),
+            Self::ProposalCancelled => ("proposal_cancelled", "gov"),
         }
     }
 
@@ -72,7 +103,7 @@ impl EventType {
     /// Returns `None` for a topic pair the contract does not emit, so an
     /// unrecognised event is skipped rather than mis-parsed as a known one.
     pub fn from_topics(verb: &str, noun: &str) -> Option<Self> {
-        const ALL: [EventType; 18] = [
+        const ALL: [EventType; 23] = [
             EventType::TaskRegistered,
             EventType::ConditionNotMet,
             EventType::TaskClaimed,
@@ -91,6 +122,11 @@ impl EventType {
             EventType::Upgraded,
             EventType::ReputationUpdated,
             EventType::OraclePriceConditionSet,
+            EventType::ProposalCreated,
+            EventType::VoteCast,
+            EventType::ProposalExecuted,
+            EventType::ProposalExecutionFailed,
+            EventType::ProposalCancelled,
         ];
         ALL.into_iter().find(|e| e.topics() == (verb, noun))
     }
@@ -116,12 +152,17 @@ impl EventType {
             Self::Upgraded => "upgraded",
             Self::ReputationUpdated => "reputation_updated",
             Self::OraclePriceConditionSet => "oracle_price_condition_set",
+            Self::ProposalCreated => "proposal_created",
+            Self::VoteCast => "vote_cast",
+            Self::ProposalExecuted => "proposal_executed",
+            Self::ProposalExecutionFailed => "proposal_execution_failed",
+            Self::ProposalCancelled => "proposal_cancelled",
         }
     }
 
     /// Parse the wire name produced by [`Self::as_str`].
     pub fn parse(s: &str) -> Option<Self> {
-        const ALL: [EventType; 18] = [
+        const ALL: [EventType; 23] = [
             EventType::TaskRegistered,
             EventType::ConditionNotMet,
             EventType::TaskClaimed,
@@ -140,6 +181,11 @@ impl EventType {
             EventType::Upgraded,
             EventType::ReputationUpdated,
             EventType::OraclePriceConditionSet,
+            EventType::ProposalCreated,
+            EventType::VoteCast,
+            EventType::ProposalExecuted,
+            EventType::ProposalExecutionFailed,
+            EventType::ProposalCancelled,
         ];
         ALL.into_iter().find(|e| e.as_str() == s)
     }
@@ -248,6 +294,28 @@ pub enum EventPayload {
         #[schema(value_type = String)]
         threshold: I128,
     },
+    ProposalCreated {
+        proposal_id: u64,
+        proposer: String,
+        eta: u64,
+        action: Option<String>,
+    },
+    VoteCast {
+        proposal_id: u64,
+        voter: String,
+        support: u32,
+        #[schema(value_type = Option<String>)]
+        voting_power: Option<I128>,
+    },
+    ProposalExecuted {
+        proposal_id: u64,
+    },
+    ProposalExecutionFailed {
+        proposal_id: u64,
+    },
+    ProposalCancelled {
+        proposal_id: u64,
+    },
 }
 
 impl EventPayload {
@@ -272,6 +340,11 @@ impl EventPayload {
             Self::Upgraded { .. } => EventType::Upgraded,
             Self::ReputationUpdated { .. } => EventType::ReputationUpdated,
             Self::OraclePriceConditionSet { .. } => EventType::OraclePriceConditionSet,
+            Self::ProposalCreated { .. } => EventType::ProposalCreated,
+            Self::VoteCast { .. } => EventType::VoteCast,
+            Self::ProposalExecuted { .. } => EventType::ProposalExecuted,
+            Self::ProposalExecutionFailed { .. } => EventType::ProposalExecutionFailed,
+            Self::ProposalCancelled { .. } => EventType::ProposalCancelled,
         }
     }
 
@@ -418,6 +491,11 @@ mod tests {
             "upgraded",
             "reputation_updated",
             "oracle_price_condition_set",
+            "proposal_created",
+            "vote_cast",
+            "proposal_executed",
+            "proposal_execution_failed",
+            "proposal_cancelled",
         ] {
             let ty = EventType::parse(name).expect("known event name");
             let (verb, noun) = ty.topics();
