@@ -85,6 +85,7 @@ Source: [`contracts/keeper-registry/src/errors.rs`](../contracts/keeper-registry
 | Code | Variant | Meaning | Returned by | Caller reaction |
 | ---: | --- | --- | --- | --- |
 | `40` | `ConditionNotMet` | The task's attached condition contract returned `false` or failed to evaluate. The task remains in its previous claimable state. | `claim_task` | Monitor the underlying condition (e.g., time window or oracle price) and retry `claim_task` once the condition is satisfied. |
+| `41` | `TooManyPendingCredits` | Executing the task would exceed the keeper's pending-credit limit after matured credits are finalized. No state was changed. | `execute_task` | Withdraw finalized rewards or resolve disputed credits before executing more tasks. |
 
 ---
 

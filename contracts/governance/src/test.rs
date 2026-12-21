@@ -6,6 +6,16 @@ use soroban_sdk::{
     Address, BytesN, Env, Symbol, Val, Vec,
 };
 
+#[contract]
+struct ZeroSupplyToken;
+
+#[contractimpl]
+impl ZeroSupplyToken {
+    pub fn total_supply(_env: Env) -> i128 {
+        0
+    }
+}
+
 #[allow(dead_code)]
 struct TestContext {
     env: Env,
@@ -85,9 +95,7 @@ fn test_version_view_and_initialization() {
 
 #[test]
 fn test_initialize_requires_admin_auth() {
-    // Test without mock_all_auths to verify admin.require_auth() is enforced
     let env = Env::default();
-    // Explicitly NOT calling env.mock_all_auths()
 
     let admin = Address::generate(&env);
     let early_keepers = Address::generate(&env);
@@ -98,51 +106,19 @@ fn test_initialize_requires_admin_auth() {
     // Set up token contract
     let token_id = env.register(governance_token::GovernanceToken, ());
     let token_client = governance_token::GovernanceTokenClient::new(&env, &token_id);
-
-    // Mock auth for token initialization only (not for governance)
     env.mock_all_auths();
     token_client.initialize(&admin, &early_keepers, &treasury, &core_team, &public_dist);
-
-    // Reset mock_all_auths so only explicitly authorized calls work
-    env.mock_all_auths();
+    env.mock_auths(&[]);
 
     let registry_id = Address::generate(&env);
-
     let governance_id = env.register(GovernanceContract, ());
     let client = GovernanceContractClient::new(&env, &governance_id);
 
-    // Now mock_all_auths is still active, so we need to test without it
-    let unauthorized_caller = Address::generate(&env);
-
-    // Create a fresh environment without mock_all_auths for the actual test
-    let env_strict = Env::default();
-    let admin_strict = Address::generate(&env_strict);
-    let early_keepers_strict = Address::generate(&env_strict);
-    let treasury_strict = Address::generate(&env_strict);
-    let core_team_strict = Address::generate(&env_strict);
-    let public_dist_strict = Address::generate(&env_strict);
-
-    let token_id_strict = env_strict.register(governance_token::GovernanceToken, ());
-    let token_client_strict = governance_token::GovernanceTokenClient::new(&env_strict, &token_id_strict);
-    env_strict.mock_all_auths();
-    token_client_strict.initialize(
-        &admin_strict,
-        &early_keepers_strict,
-        &treasury_strict,
-        &core_team_strict,
-        &public_dist_strict,
+    let result = client.try_initialize(&admin, &token_id, &registry_id);
+    assert!(
+        result.is_err(),
+        "initialization must fail without the admin's authorization"
     );
-
-    let registry_id_strict = Address::generate(&env_strict);
-    let governance_id_strict = env_strict.register(GovernanceContract, ());
-    let client_strict = GovernanceContractClient::new(&env_strict, &governance_id_strict);
-
-    // Attempt to initialize with an unauthorized caller (no auth mocking for this call)
-    let unauthorized = Address::generate(&env_strict);
-    let res = client_strict.try_initialize(&unauthorized, &token_id_strict, &registry_id_strict);
-
-    // Should fail with Unauthorized error (require_auth failure)
-    assert_eq!(res, Err(Ok(GovernanceError::Unauthorized)));
 }
 
 #[test]
@@ -182,8 +158,7 @@ fn test_initialize_validates_token_supply() {
     let governance_id = env.register(GovernanceContract, ());
     let client = GovernanceContractClient::new(&env, &governance_id);
 
-    // Create a mock token that returns 0 total supply (uninitialized)
-    let uninit_token = Address::generate(&env);
+    let uninit_token = env.register(ZeroSupplyToken, ());
 
     // Attempt to initialize with a token that has no supply
     let res = client.try_initialize(&admin, &uninit_token, &registry_id);

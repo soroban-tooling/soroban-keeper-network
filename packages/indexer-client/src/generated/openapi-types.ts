@@ -38,6 +38,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/feeds/open-tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Open tasks grouped by oracle feed. */
+        get: operations["open_tasks_by_feed"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -289,6 +306,14 @@ export interface components {
             score: string;
             /** @enum {string} */
             type: "reputation_updated";
+        } | {
+            asset: string;
+            oracle: string;
+            /** Format: int64 */
+            task_id: number;
+            threshold: string;
+            /** @enum {string} */
+            type: "oracle_price_condition_set";
         };
         /**
          * @description The discriminant of an [`EventPayload`], usable as a filter without
@@ -296,7 +321,16 @@ export interface components {
          *     `(verb, noun)` topic pair.
          * @enum {string}
          */
-        EventType: "task_registered" | "condition_not_met" | "task_claimed" | "task_executed" | "task_expired" | "task_cancelled" | "reward_increased" | "deadline_extended" | "rewards_withdrawn" | "paused" | "fee_updated" | "admin_transferred" | "min_reward_updated" | "fees_swept" | "initialized" | "upgraded" | "reputation_updated";
+        EventType: "task_registered" | "condition_not_met" | "task_claimed" | "task_executed" | "task_expired" | "task_cancelled" | "reward_increased" | "deadline_extended" | "rewards_withdrawn" | "paused" | "fee_updated" | "admin_transferred" | "min_reward_updated" | "fees_swept" | "initialized" | "upgraded" | "reputation_updated" | "oracle_price_condition_set";
+        /** @description Open tasks grouped by oracle feed (oracle address + asset combination). */
+        FeedTasksResponse: {
+            /** @description Oracle address + asset identifier (e.g., "GORACLE:USD") */
+            feed: string;
+            /** @description Open (pending or claimed) tasks depending on this feed */
+            tasks: components["schemas"]["TaskByFeed"][];
+            /** @description Price threshold that triggers these tasks */
+            threshold: string;
+        };
         /** @description Service liveness and how far ingestion has reached. */
         HealthResponse: {
             /** @description Whether the initial catch-up has finished. */
@@ -418,6 +452,14 @@ export interface components {
          * @enum {string}
          */
         RankBy: "executions" | "reward" | "reputation";
+        /** @description A task grouped by its oracle feed (oracle address + asset). */
+        TaskByFeed: {
+            owner: string;
+            reward: string;
+            status: string;
+            /** Format: int64 */
+            task_id: number;
+        };
         /** @description A task's current state together with the events that produced it. */
         TaskDetail: {
             /** @description Every event for this task, oldest first. */
@@ -445,6 +487,8 @@ export interface components {
          *     here rather than being guessed at.
          */
         TaskState: {
+            /** @description Asset identifier for oracle-price-threshold conditions, once set. */
+            asset?: string | null;
             /**
              * Format: int32
              * @description Ledger the claim was taken at.
@@ -471,6 +515,10 @@ export interface components {
             last_ledger: number;
             /** @description Net reward paid on execution, once executed. */
             net_reward: string;
+            /** @description Oracle address for oracle-price-threshold conditions, once set. */
+            oracle_address?: string | null;
+            /** @description Price threshold for oracle-price-threshold conditions, once set. */
+            oracle_threshold?: string | null;
             owner: string;
             /** @description Live reward: the registered reward with every `RewardIncreased` folded in. */
             reward: string;
@@ -546,6 +594,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    open_tasks_by_feed: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Open tasks grouped by oracle feed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedTasksResponse"][];
                 };
             };
         };
