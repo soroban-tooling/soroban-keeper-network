@@ -288,6 +288,13 @@ impl GovernanceToken {
             return Err(TokenError::InsufficientBalance);
         }
 
+        // Short-circuit: self-transfer does not mutate balance after validation
+        if from == to {
+            env.events()
+                .publish((Symbol::new(&env, "transfer"), from, to), amount);
+            return Ok(());
+        }
+
         let to_balance = Self::balance(env.clone(), to.clone());
         Self::set_balance(&env, &from, from_balance - amount);
         Self::set_balance(&env, &to, to_balance + amount);
@@ -327,11 +334,7 @@ impl GovernanceToken {
             return Err(TokenError::InsufficientBalance);
         }
 
-        let to_balance = Self::balance(env.clone(), to.clone());
-        Self::set_balance(&env, &from, from_balance - amount);
-        Self::set_balance(&env, &to, to_balance + amount);
-
-        // Deduct allowance
+        // Deduct allowance first (before short-circuit check)
         let key = DataKey::Allowance(AllowanceDataKey {
             from: from.clone(),
             spender: spender.clone(),
@@ -346,6 +349,17 @@ impl GovernanceToken {
             expiration_ledger: val.expiration_ledger,
         };
         env.storage().persistent().set(&key, &next_val);
+
+        // Short-circuit: self-transfer does not mutate balance after validation
+        if from == to {
+            env.events()
+                .publish((Symbol::new(&env, "transfer"), from, to), amount);
+            return Ok(());
+        }
+
+        let to_balance = Self::balance(env.clone(), to.clone());
+        Self::set_balance(&env, &from, from_balance - amount);
+        Self::set_balance(&env, &to, to_balance + amount);
 
         env.events()
             .publish((Symbol::new(&env, "transfer"), from, to), amount);

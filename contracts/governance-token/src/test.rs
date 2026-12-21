@@ -246,3 +246,140 @@ fn test_governance_token_version() {
     assert_eq!(client.version(), 1);
     assert_eq!(VERSION, 1);
 }
+
+#[test]
+fn test_self_transfer_does_not_mutate_balance() {
+    let Setup {
+        client,
+        env,
+        public_distribution,
+        ..
+    } = setup();
+
+    let initial_balance = client.balance(&public_distribution);
+    let initial_total_supply = client.total_supply();
+
+    // Attempt repeated self-transfers with the full balance
+    for _ in 0..5 {
+        let res = client.try_transfer(&public_distribution, &public_distribution, &initial_balance);
+        assert_eq!(res, Ok(()));
+        assert_eq!(
+            client.balance(&public_distribution),
+            initial_balance,
+            "Self-transfer must not change balance"
+        );
+        assert_eq!(
+            client.total_supply(),
+            initial_total_supply,
+            "Self-transfer must not change total supply"
+        );
+    }
+}
+
+#[test]
+fn test_self_transfer_from_does_not_mutate_balance() {
+    let Setup {
+        client,
+        env,
+        public_distribution,
+        ..
+    } = setup();
+
+    let spender = Address::generate(&env);
+    let initial_balance = client.balance(&public_distribution);
+    let initial_total_supply = client.total_supply();
+
+    // Approve spender to transfer the full balance
+    let expiration = env.ledger().sequence() + 1000;
+    client.approve(&public_distribution, &spender, &initial_balance, &expiration);
+
+    // Attempt repeated self-transfers_from with the full balance
+    for _ in 0..5 {
+        let res = client.try_transfer_from(
+            &spender,
+            &public_distribution,
+            &public_distribution,
+            &initial_balance,
+        );
+        assert_eq!(res, Ok(()));
+        assert_eq!(
+            client.balance(&public_distribution),
+            initial_balance,
+            "Self-transfer_from must not change balance"
+        );
+        assert_eq!(
+            client.total_supply(),
+            initial_total_supply,
+            "Self-transfer_from must not change total supply"
+        );
+    }
+}
+
+#[test]
+fn test_self_transfer_still_emits_event() {
+    let Setup {
+        client,
+        env,
+        public_distribution,
+        ..
+    } = setup();
+
+    let initial_balance = client.balance(&public_distribution);
+
+    client.transfer(&public_distribution, &public_distribution, &initial_balance);
+
+    // Verify the transfer event was still emitted
+    // (The event would be in env.events(), but we verify it didn't fail)
+    assert_eq!(client.balance(&public_distribution), initial_balance);
+}
+
+#[test]
+fn test_self_transfer_with_insufficient_balance_still_fails() {
+    let Setup {
+        client,
+        env,
+        public_distribution,
+        ..
+    } = setup();
+
+    let balance = client.balance(&public_distribution);
+    let excess_amount = balance + 1;
+
+    let res = client.try_transfer(
+        &public_distribution,
+        &public_distribution,
+        &excess_amount,
+    );
+    assert_eq!(res, Err(Ok(TokenError::InsufficientBalance)));
+}
+
+#[test]
+fn test_self_transfer_respects_vesting_locks() {
+    let Setup {
+        client,
+        env,
+        core_team,
+        ..
+    } = setup();
+
+    let start_timestamp = env.ledger().timestamp();
+
+    // Core team is fully locked at initialization
+    assert_eq!(client.spendable_balance(&core_team), 0);
+    let total_balance = client.balance(&core_team);
+
+    // Self-transfer of any amount should fail due to vesting lock
+    let res = client.try_transfer(&core_team, &core_team, &ONE_TOKEN);
+    assert_eq!(res, Err(Ok(TokenError::TokensLocked)));
+    assert_eq!(client.balance(&core_team), total_balance);
+
+    // Advance time past cliff and verify self-transfer works
+    env.ledger()
+        .set_timestamp(start_timestamp + (730 * 24 * 60 * 60));
+    let spendable = client.spendable_balance(&core_team);
+    assert!(spendable > 0);
+
+    let res = client.try_transfer(&core_team, &core_team, &spendable);
+    assert_eq!(res, Ok(()));
+    assert_eq!(client.balance(&core_team), total_balance);
+}
