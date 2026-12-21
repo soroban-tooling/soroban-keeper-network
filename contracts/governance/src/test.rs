@@ -69,9 +69,10 @@ fn test_version_view_and_initialization() {
     } = setup();
 
     assert_eq!(client.version(), 1u32);
-    assert_eq!(client.admin(), admin);
-    assert_eq!(client.kprs_token(), token_id);
-    assert_eq!(client.registry(), registry_id);
+    assert_eq!(client.admin(), Some(admin.clone()));
+    assert_eq!(client.kprs_token(), Some(token_id.clone()));
+    assert_eq!(client.registry(), Some(registry_id.clone()));
+    assert_eq!(client.treasury(), None);
     assert_eq!(client.proposal_threshold(), DEFAULT_PROPOSAL_THRESHOLD);
     assert_eq!(client.voting_period(), DEFAULT_VOTING_PERIOD);
     assert_eq!(client.timelock_delay(), DEFAULT_TIMELOCK_DELAY);
@@ -1388,4 +1389,18 @@ fn test_quorum_threshold_checked_near_i128_max() {
         GovernanceContract::quorum_from(i128::MAX, 1),
         Ok(i128::MAX / 10_000)
     );
+}
+
+#[test]
+fn test_config_views_return_none_before_initialize() {
+    let env = Env::default();
+    let governance_id = env.register(GovernanceContract, ());
+    let client = GovernanceContractClient::new(&env, &governance_id);
+
+    assert_eq!(client.admin(), None);
+    assert_eq!(client.kprs_token(), None);
+    assert_eq!(client.registry(), None);
+    assert_eq!(client.treasury(), None);
+    assert_eq!(client.total_token_supply(), 0);
+    assert_eq!(client.appeal_reserve_balance(), 0);
 }

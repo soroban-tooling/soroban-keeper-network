@@ -696,12 +696,12 @@ impl GovernanceContract {
         }
     }
 
-    /// Returns the total token supply of KPRS.
+    /// Returns the total token supply of KPRS (0 before initialize).
     pub fn total_token_supply(env: Env) -> i128 {
         env.storage()
             .instance()
             .get(&DataKey::TotalSupply)
-            .unwrap_or(100_000_000 * ONE_TOKEN)
+            .unwrap_or(0)
     }
 
     /// Returns the minimum number of voting tokens required for quorum.
@@ -766,19 +766,24 @@ impl GovernanceContract {
             .unwrap_or(DEFAULT_QUORUM_BPS)
     }
 
-    /// Returns the governance admin address.
-    pub fn admin(env: Env) -> Address {
-        env.storage().instance().get(&DataKey::Admin).unwrap()
+    /// Returns the governance admin address, or `None` before initialize.
+    pub fn admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Admin)
     }
 
-    /// Returns the KPRS token contract address.
-    pub fn kprs_token(env: Env) -> Address {
-        env.storage().instance().get(&DataKey::KprsToken).unwrap()
+    /// Returns the KPRS token contract address, or `None` before initialize.
+    pub fn kprs_token(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::KprsToken)
     }
 
-    /// Returns the registry contract address.
-    pub fn registry(env: Env) -> Address {
-        env.storage().instance().get(&DataKey::Registry).unwrap()
+    /// Returns the registry contract address, or `None` before initialize.
+    pub fn registry(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Registry)
+    }
+
+    /// Returns the treasury contract address, or `None` if unset.
+    pub fn treasury(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Treasury)
     }
 
     /// Funds the appeal reserve: transfers `amount` of the registry reward
