@@ -26,6 +26,7 @@ impl Treasury {
     // `admin.rs`.
 
     pub fn distribute(e: Env, caller: Address, amount: i128) -> Result<(), TreasuryError> {
+        require_initialized(&e)?;
         require_not_paused(&e)?;
         if amount <= 0 {
             return Err(TreasuryError::InvalidAmount);
@@ -89,6 +90,7 @@ impl Treasury {
     // Never blocked by pause — fund recovery, not new exposure.
 
     pub fn withdraw(e: Env, recipient: Address) -> Result<i128, TreasuryError> {
+        require_initialized(&e)?;
         recipient.require_auth();
 
         let key = DataKey::RecipientBalance(recipient.clone());
