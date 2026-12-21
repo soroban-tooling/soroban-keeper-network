@@ -1075,11 +1075,19 @@ struct PreMigrationSetup {
     governance_id: Address,
     client: GovernanceContractClient<'static>,
     registry_client: RegistryTestClient<'static>,
+    early_keepers: Address,
 }
 
 fn setup_pre_migration() -> PreMigrationSetup {
     let env = Env::default();
     env.mock_all_auths();
+    // Proposal lifecycles advance ~79k ledgers each; keep entries live
+    // across several of them (same approach as keeper-registry test setup).
+    env.ledger().with_mut(|li| {
+        li.min_temp_entry_ttl = 10_000_000;
+        li.min_persistent_entry_ttl = 10_000_000;
+        li.max_entry_ttl = 10_000_000;
+    });
 
     let original_admin = Address::generate(&env);
     let token_admin = Address::generate(&env);
@@ -1119,6 +1127,7 @@ fn setup_pre_migration() -> PreMigrationSetup {
         governance_id,
         client: unsafe { core::mem::transmute(client) },
         registry_client: unsafe { core::mem::transmute(registry_client) },
+        early_keepers,
     }
 }
 
@@ -1278,4 +1287,77 @@ fn test_admin_migration_dual_auth_enforcement() {
     // 2. Calling accept_admin with the actual current_admin succeeds
     client.accept_admin(&original_admin, &registry_id);
     assert_eq!(registry_client.admin(), Some(governance_id));
+}
+
+#[test]
+fn test_governance_resolve_slash_appeal_funded_by_reserve() {
+    let PreMigrationSetup {
+        env,
+        original_admin,
+        token_id,
+        registry_id,
+        client,
+        registry_client,
+        early_keepers,
+        ..
+    } = setup_pre_migration();
+    let token_client = governance_token::GovernanceTokenClient::new(&env, &token_id);
+    let treasury = Address::generate(&env);
+
+    // Two keepers stake, get slashed by the original admin, and appeal.
+    let mut slash_ids = [0u64; 2];
+    let mut keepers = [Address::generate(&env), Address::generate(&env)];
+    for i in 0..2 {
+        token_client.transfer(&early_keepers, &keepers[i], &1_000i128);
+        registry_client.stake_deposit(&keepers[i], &1_000i128);
+        slash_ids[i] = registry_client.slash(
+            &original_admin,
+            &keepers[i],
+            &200i128,
+            &Symbol::new(&env, "fraud"),
+            &treasury,
+        );
+        registry_client.raise_slash_appeal(&keepers[i], &slash_ids[i]);
+        assert_eq!(registry_client.keeper_stake(&keepers[i]), 800);
+    }
+    keepers[0] = keepers[0].clone();
+
+    // Governance becomes registry admin; it holds zero reward tokens.
+    client.accept_admin(&original_admin, &registry_id);
+    assert_eq!(client.appeal_reserve_balance(), 0);
+
+    let pass_queue_execute = |action: GovernableAction| -> Result<(), GovernanceError> {
+        let proposal_id = client.create_proposal(&early_keepers, &action);
+        client.vote(&early_keepers, &proposal_id, &VoteChoice::For);
+        let proposal = client.get_proposal(&proposal_id);
+        env.ledger()
+            .set_sequence_number((proposal.voting_end as u32) + 1);
+        let eta = client.queue_proposal(&proposal_id);
+        env.ledger().set_sequence_number(eta as u32);
+        match client.try_execute_proposal(&proposal_id) {
+            Ok(Ok(())) => Ok(()),
+            Err(Ok(e)) => Err(e),
+            other => panic!("unexpected execute result: {other:?}"),
+        }
+    };
+
+    // Upheld appeal with an empty reserve fails typed and stays retryable.
+    let res = pass_queue_execute(GovernableAction::ResolveSlashAppeal(slash_ids[0], true));
+    assert_eq!(res, Err(GovernanceError::InsufficientAppealReserve));
+    assert_eq!(registry_client.keeper_stake(&keepers[0]), 800);
+
+    // Fund the reserve, then a fresh proposal refunds the keeper's stake.
+    client.fund_appeal_reserve(&early_keepers, &200i128);
+    assert_eq!(client.appeal_reserve_balance(), 200);
+    let res = pass_queue_execute(GovernableAction::ResolveSlashAppeal(slash_ids[0], true));
+    assert_eq!(res, Ok(()));
+    assert_eq!(registry_client.keeper_stake(&keepers[0]), 1_000);
+    assert_eq!(client.appeal_reserve_balance(), 0);
+    assert_eq!(registry_client.get_slash(&slash_ids[0]), None);
+
+    // A rejected appeal needs zero reserve balance.
+    let res = pass_queue_execute(GovernableAction::ResolveSlashAppeal(slash_ids[1], false));
+    assert_eq!(res, Ok(()));
+    assert_eq!(registry_client.keeper_stake(&keepers[1]), 800);
+    assert_eq!(registry_client.get_slash(&slash_ids[1]), None);
 }

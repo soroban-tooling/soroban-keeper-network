@@ -1,6 +1,7 @@
 #![no_std]
 
 use soroban_sdk::{
+    auth::{ContractContext, InvokerContractAuthEntry, SubContractInvocation},
     contract, contracterror, contractimpl, contracttype, vec, Address, BytesN, Env, IntoVal,
     Symbol, Val,
 };
@@ -41,6 +42,7 @@ pub enum GovernanceError {
     Unauthorized = 15,
     ArithmeticOverflow = 16,
     InsufficientVotingPower = 17,
+    InsufficientAppealReserve = 18,
 }
 
 #[contracttype]
@@ -83,6 +85,12 @@ pub enum GovernableAction {
     SetTimelockDelay(u32),
     SetQuorumBps(u32),
     SetProposalThreshold(i128),
+
+    // ── Slash Appeals ──
+    /// Resolve a raised slash appeal on the registry. When upheld, the
+    /// registry pulls the refund from this contract (its admin), so the
+    /// appeal reserve held here must cover the slashed amount.
+    ResolveSlashAppeal(u64, bool),
 
     // ── Contract Upgrades ──
     UpgradeRegistry(BytesN<32>),
@@ -132,6 +140,18 @@ pub enum DataKey {
     Proposal(u64),
     Vote(u64, Address),
     VoterPower(u64, Address),
+}
+
+/// Mirror of the registry's `SlashRecord` for decoding `get_slash`
+/// without a crate dependency on keeper-registry.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SlashRecordView {
+    pub keeper: Address,
+    pub amount: i128,
+    pub reason: Symbol,
+    pub ledger: u32,
+    pub appealed: bool,
 }
 
 #[contract]
@@ -574,6 +594,9 @@ impl GovernanceContract {
                     .instance()
                     .set(&DataKey::ProposalThreshold, thresh);
             }
+            GovernableAction::ResolveSlashAppeal(slash_id, uphold) => {
+                Self::internal_resolve_slash_appeal(&env, *slash_id, *uphold)?;
+            }
             _ => {}
         }
 
@@ -756,6 +779,43 @@ impl GovernanceContract {
         env.storage().instance().get(&DataKey::Registry).unwrap()
     }
 
+    /// Funds the appeal reserve: transfers `amount` of the registry reward
+    /// token from `funder` into this contract. When governance is the
+    /// registry admin, an upheld slash appeal pulls its refund from this
+    /// contract's balance, so the reserve must be funded before a
+    /// `ResolveSlashAppeal(_, true)` proposal executes. A rejected appeal
+    /// needs no reserve at all.
+    pub fn fund_appeal_reserve(
+        env: Env,
+        funder: Address,
+        amount: i128,
+    ) -> Result<(), GovernanceError> {
+        funder.require_auth();
+        if !env.storage().instance().has(&DataKey::Initialized) {
+            return Err(GovernanceError::NotInitialized);
+        }
+        if amount <= 0 {
+            return Err(GovernanceError::InvalidParameterValue);
+        }
+        let token = Self::internal_reward_token(&env)?;
+        token.transfer(&funder, &env.current_contract_address(), &amount);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_BUMP_LEDGERS);
+        events::emit_appeal_reserve_funded(&env, &funder, amount);
+        Ok(())
+    }
+
+    /// Current appeal reserve: this contract's balance of the registry
+    /// reward token (0 before initialization or if the registry has no
+    /// reward token configured).
+    pub fn appeal_reserve_balance(env: Env) -> i128 {
+        match Self::internal_reward_token(&env) {
+            Ok(token) => token.balance(&env.current_contract_address()),
+            Err(_) => 0,
+        }
+    }
+
     /// Accepts admin control of `registry` from `current_admin` via a one-time
     /// migration handshake calling `registry.transfer_admin(current_admin, governance)`.
     pub fn accept_admin(
@@ -821,6 +881,94 @@ impl GovernanceContract {
         Ok(token_client.balance_at(account, &ledger))
     }
 
+    /// The registry's reward token client, read from the registry view so
+    /// the reserve always tracks the token refunds are paid in.
+    fn internal_reward_token(env: &Env) -> Result<soroban_sdk::token::Client<'_>, GovernanceError> {
+        let registry: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Registry)
+            .ok_or(GovernanceError::NotInitialized)?;
+        let token_addr = match env.try_invoke_contract::<Option<Address>, soroban_sdk::Error>(
+            &registry,
+            &Symbol::new(env, "reward_token_address"),
+            vec![env],
+        ) {
+            Ok(Ok(Some(addr))) => addr,
+            _ => return Err(GovernanceError::RegistryCallFailed),
+        };
+        Ok(soroban_sdk::token::Client::new(env, &token_addr))
+    }
+
+    /// Executes a `ResolveSlashAppeal` action against the registry, which
+    /// requires this contract to be the registry admin. Upholding pulls the
+    /// refund from this contract's reserve balance; if the reserve cannot
+    /// cover it the registry call fails, the proposal stays Queued, and
+    /// execution can be retried after `fund_appeal_reserve`. Rejecting an
+    /// appeal moves no tokens and needs no reserve.
+    fn internal_resolve_slash_appeal(
+        env: &Env,
+        slash_id: u64,
+        uphold: bool,
+    ) -> Result<(), GovernanceError> {
+        let registry: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Registry)
+            .ok_or(GovernanceError::NotInitialized)?;
+        if uphold {
+            // Pre-check the reserve so an underfunded execution fails with a
+            // typed error and leaves the proposal Queued for a retry after
+            // funding, instead of trapping inside the registry refund.
+            let record = match env
+                .try_invoke_contract::<Option<SlashRecordView>, soroban_sdk::Error>(
+                    &registry,
+                    &Symbol::new(env, "get_slash"),
+                    vec![env, slash_id.into_val(env)],
+                ) {
+                Ok(Ok(Some(record))) if record.appealed => record,
+                _ => return Err(GovernanceError::RegistryCallFailed),
+            };
+            if Self::appeal_reserve_balance(env.clone()) < record.amount {
+                return Err(GovernanceError::InsufficientAppealReserve);
+            }
+            // The registry (direct call, implicitly authorized) pulls the
+            // refund out of this contract via the reward token; authorize
+            // that exact deeper transfer on this contract's behalf.
+            let token = Self::internal_reward_token(env)?;
+            env.authorize_as_current_contract(vec![
+                env,
+                InvokerContractAuthEntry::Contract(SubContractInvocation {
+                    context: ContractContext {
+                        contract: token.address.clone(),
+                        fn_name: Symbol::new(env, "transfer"),
+                        args: vec![
+                            env,
+                            env.current_contract_address().into_val(env),
+                            registry.clone().into_val(env),
+                            record.amount.into_val(env),
+                        ],
+                    },
+                    sub_invocations: vec![env],
+                }),
+            ]);
+        }
+        let args: soroban_sdk::Vec<Val> = vec![
+            env,
+            env.current_contract_address().into_val(env),
+            slash_id.into_val(env),
+            uphold.into_val(env),
+        ];
+        match env.try_invoke_contract::<(), soroban_sdk::Error>(
+            &registry,
+            &Symbol::new(env, "resolve_slash_appeal"),
+            args,
+        ) {
+            Ok(Ok(())) => Ok(()),
+            _ => Err(GovernanceError::RegistryCallFailed),
+        }
+    }
+
     fn internal_validate_action(action: &GovernableAction) -> Result<(), GovernanceError> {
         match action {
             GovernableAction::SetFeeBps(bps) => {
@@ -876,6 +1024,7 @@ impl GovernanceContract {
             | GovernableAction::RemoveTreasuryRecipient(_)
             | GovernableAction::PauseTreasury
             | GovernableAction::UnpauseTreasury
+            | GovernableAction::ResolveSlashAppeal(_, _)
             | GovernableAction::UpgradeRegistry(_)
             | GovernableAction::UpgradeTreasury(_) => {}
         }

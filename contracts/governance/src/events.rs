@@ -109,3 +109,11 @@ pub fn emit_admin_migrated(
         registry.clone(),
     );
 }
+
+/// Emitted when the appeal reserve is funded with reward tokens.
+pub fn emit_appeal_reserve_funded(e: &Env, funder: &Address, amount: i128) {
+    e.events().publish(
+        (symbol_short!("funded"), symbol_short!("gov")),
+        (funder.clone(), amount),
+    );
+}
