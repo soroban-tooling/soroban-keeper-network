@@ -199,10 +199,7 @@ impl GovernanceContract {
             .instance()
             .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_BUMP_LEDGERS);
 
-        env.events().publish(
-            (Symbol::new(&env, "governance_initialized"), admin),
-            (kprs_token, registry),
-        );
+        events::emit_initialized(&env, &admin, &kprs_token, &registry);
 
         Ok(())
     }
@@ -283,10 +280,7 @@ impl GovernanceContract {
             PERSISTENT_BUMP_LEDGERS,
         );
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_created"), proposal_id, proposer),
-            voting_end,
-        );
+        events::emit_proposal_created(&env, proposal_id, &proposer, voting_end as u64);
 
         Ok(proposal_id)
     }
@@ -376,10 +370,7 @@ impl GovernanceContract {
             PERSISTENT_BUMP_LEDGERS,
         );
 
-        env.events().publish(
-            (Symbol::new(&env, "vote_cast"), proposal_id, voter),
-            (choice as u32, weight),
-        );
+        events::emit_vote_cast(&env, proposal_id, &voter, choice as u32, weight);
 
         Ok(())
     }
@@ -459,21 +450,30 @@ impl GovernanceContract {
 
         if total_votes < quorum {
             proposal.status = ProposalStatus::Defeated;
-            env.events().publish(
-                (Symbol::new(&env, "proposal_defeated"), proposal_id),
-                (total_votes, quorum),
+            events::emit_proposal_defeated(
+                &env,
+                proposal_id,
+                proposal.votes_for,
+                proposal.votes_against,
+                proposal.votes_abstain,
             );
         } else if proposal.votes_for <= proposal.votes_against {
             proposal.status = ProposalStatus::Defeated;
-            env.events().publish(
-                (Symbol::new(&env, "proposal_defeated"), proposal_id),
-                (proposal.votes_for, proposal.votes_against),
+            events::emit_proposal_defeated(
+                &env,
+                proposal_id,
+                proposal.votes_for,
+                proposal.votes_against,
+                proposal.votes_abstain,
             );
         } else {
             proposal.status = ProposalStatus::Passed;
-            env.events().publish(
-                (Symbol::new(&env, "proposal_passed"), proposal_id),
-                (proposal.votes_for, proposal.votes_against),
+            events::emit_proposal_passed(
+                &env,
+                proposal_id,
+                proposal.votes_for,
+                proposal.votes_against,
+                proposal.votes_abstain,
             );
         }
 
@@ -547,8 +547,7 @@ impl GovernanceContract {
             PERSISTENT_BUMP_LEDGERS,
         );
 
-        env.events()
-            .publish((Symbol::new(&env, "proposal_queued"), proposal_id), eta);
+        events::emit_proposal_queued(&env, proposal_id, eta);
 
         Ok(eta)
     }
@@ -614,8 +613,7 @@ impl GovernanceContract {
             PERSISTENT_BUMP_LEDGERS,
         );
 
-        env.events()
-            .publish((Symbol::new(&env, "proposal_executed"), proposal_id), ());
+        events::emit_proposal_executed(&env, proposal_id);
 
         Ok(())
     }
@@ -849,6 +847,12 @@ impl GovernanceContract {
                 env.storage()
                     .instance()
                     .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_BUMP_LEDGERS);
+                events::emit_admin_migrated(
+                    &env,
+                    &current_admin,
+                    &env.current_contract_address(),
+                    &registry,
+                );
                 Ok(())
             }
             _ => Err(GovernanceError::RegistryCallFailed),

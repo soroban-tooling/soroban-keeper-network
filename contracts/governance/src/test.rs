@@ -2,8 +2,9 @@
 
 use super::*;
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _},
-    Address, BytesN, Env, Symbol, Val, Vec,
+    symbol_short,
+    testutils::{Address as _, Events as _, Ledger as _},
+    Address, BytesN, Env, IntoVal, Symbol, Val, Vec,
 };
 
 #[allow(dead_code)]
@@ -1403,4 +1404,38 @@ fn test_config_views_return_none_before_initialize() {
     assert_eq!(client.treasury(), None);
     assert_eq!(client.total_token_supply(), 0);
     assert_eq!(client.appeal_reserve_balance(), 0);
+}
+
+#[test]
+fn test_governance_events_use_two_symbol_schema() {
+    let TestContext {
+        env,
+        client,
+        eligible_proposer,
+        ..
+    } = setup();
+
+    // env.events().all() covers the most recent invocation only, so
+    // capture topics after each call.
+    let last_gov_topics = |env: &Env| {
+        env.events()
+            .all()
+            .iter()
+            .filter(|(contract, _, _)| *contract == client.address)
+            .last()
+            .map(|(_, topics, _)| topics.clone())
+            .expect("governance event")
+    };
+
+    let proposal_id = client.create_proposal(&eligible_proposer, &GovernableAction::SetFeeBps(400));
+    assert_eq!(
+        last_gov_topics(&env),
+        (symbol_short!("proposed"), symbol_short!("gov")).into_val(&env)
+    );
+
+    client.vote(&eligible_proposer, &proposal_id, &VoteChoice::For);
+    assert_eq!(
+        last_gov_topics(&env),
+        (symbol_short!("vcast"), symbol_short!("gov")).into_val(&env)
+    );
 }
