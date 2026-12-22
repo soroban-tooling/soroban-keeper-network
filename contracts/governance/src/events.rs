@@ -5,7 +5,7 @@
 //! This ensures off-chain indexers and observer bots can subscribe to and reconstruct
 //! full proposal lifecycles purely from the event stream.
 
-use soroban_sdk::{symbol_short, Address, Env, Symbol};
+use soroban_sdk::{symbol_short, Address, BytesN, Env, Symbol};
 
 /// Emitted when a new proposal is submitted.
 pub fn emit_proposal_created(e: &Env, proposal_id: u64, proposer: &Address, eta: u64) {
@@ -74,6 +74,14 @@ pub fn emit_proposal_executed(e: &Env, proposal_id: u64) {
     e.events().publish(
         (symbol_short!("executed"), symbol_short!("gov")),
         (proposal_id,),
+    );
+}
+
+/// Emitted when the governance contract is successfully upgraded via proposal.
+pub fn emit_governance_upgraded(e: &Env, proposal_id: u64, new_wasm_hash: &BytesN<32>) {
+    e.events().publish(
+        (symbol_short!("upgrade"), symbol_short!("gov")),
+        (proposal_id, new_wasm_hash.clone()),
     );
 }
 
