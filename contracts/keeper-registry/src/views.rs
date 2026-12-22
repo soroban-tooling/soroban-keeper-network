@@ -64,6 +64,11 @@ impl KeeperRegistry {
     pub fn admin(e: Env) -> Option<Address> {
         e.storage().instance().get(&DataKey::Admin)
     }
+    /// Read-only: the pending admin from a propose_admin call, if any
+    /// (issue #1005). Will become the admin if accept_admin is called.
+    pub fn pending_admin(e: Env) -> Option<Address> {
+        e.storage().instance().get(&DataKey::PendingAdmin)
+    }
     pub fn get_fee_bps(e: Env) -> u32 {
         fee_bps(&e)
     }

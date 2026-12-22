@@ -453,7 +453,8 @@ impl KeeperRegistry {
 
         bump_instance(&e);
         // Effects before interaction.
-        e.storage().persistent().set(&key, &0i128);
+        // Issue #1003: remove the entry instead of setting to 0 to avoid ledger bloat
+        e.storage().persistent().remove(&key);
         reward_token(&e)?.transfer(&e.current_contract_address(), &keeper, &balance);
 
         emit_rewards_withdrawn(&e, &keeper, balance);

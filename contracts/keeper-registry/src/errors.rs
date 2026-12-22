@@ -137,4 +137,8 @@ pub enum KeeperError {
     /// `set_reputation_floor` was given a floor above
     /// [`crate::MAX_REPUTATION_FLOOR_BPS`], a score no keeper can ever reach.
     InvalidReputationFloor = 39,
+
+    // ─── E08 — Admin Transfer (issue #1005) ────────────────────────────
+    /// `accept_admin` or `cancel_admin_transfer` called with no pending admin.
+    NoPendingAdmin = 40,
 }

@@ -66,6 +66,8 @@ pub enum DataKey {
     /// Minimum stored reputation score, in basis points, a keeper needs to
     /// claim a task. Default 0, which disables the check.
     ReputationFloor,
+    /// Pending admin from propose_admin, awaiting accept_admin (issue #1005).
+    PendingAdmin,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
