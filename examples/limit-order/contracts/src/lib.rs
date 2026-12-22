@@ -115,8 +115,12 @@ impl LimitOrderContract {
         };
 
         env.storage().instance().set(&DataKey::OrderCount, &count);
-        env.storage().persistent().set(&DataKey::Order(count), &order);
-        env.storage().persistent().extend_ttl(&DataKey::Order(count), 1000, 100000);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Order(count), &order);
+        env.storage()
+            .persistent()
+            .extend_ttl(&DataKey::Order(count), 1000, 100000);
 
         env.events().publish(
             (symbol_short!("ord_new"),),
@@ -175,7 +179,9 @@ impl LimitOrderContract {
         }
 
         order.status = OrderStatus::Filled;
-        env.storage().persistent().set(&DataKey::Order(order_id), &order);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Order(order_id), &order);
 
         env.events().publish(
             (symbol_short!("ord_fill"),),
@@ -203,7 +209,9 @@ impl LimitOrderContract {
         }
 
         order.status = OrderStatus::Cancelled;
-        env.storage().persistent().set(&DataKey::Order(order_id), &order);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Order(order_id), &order);
 
         // Refund token_in to creator
         let token_in_client = token::Client::new(&env, &order.token_in);
@@ -213,10 +221,8 @@ impl LimitOrderContract {
             &order.amount_in,
         );
 
-        env.events().publish(
-            (symbol_short!("ord_canc"),),
-            (order_id, creator),
-        );
+        env.events()
+            .publish((symbol_short!("ord_canc"),), (order_id, creator));
 
         Ok(())
     }

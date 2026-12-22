@@ -67,13 +67,15 @@ impl GovernanceExecutionContract {
             executed_by: None,
         };
 
-        env.storage().persistent().set(&DataKey::Proposal(proposal_id), &proposal);
-        env.storage().persistent().extend_ttl(&DataKey::Proposal(proposal_id), 1000, 100000);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Proposal(proposal_id), &proposal);
+        env.storage()
+            .persistent()
+            .extend_ttl(&DataKey::Proposal(proposal_id), 1000, 100000);
 
-        env.events().publish(
-            (symbol_short!("gov_queue"),),
-            (proposal_id, eta),
-        );
+        env.events()
+            .publish((symbol_short!("gov_queue"),), (proposal_id, eta));
 
         Ok(())
     }
@@ -81,7 +83,11 @@ impl GovernanceExecutionContract {
     /// Execute passed proposal: callable permissionlessly by any keeper bot once timelock elapses.
     ///
     /// CRITICAL CRITERION 2: Execution before the timelock fails on-chain!
-    pub fn execute_proposal(env: Env, proposal_id: u64, keeper: Address) -> Result<(), GovernanceError> {
+    pub fn execute_proposal(
+        env: Env,
+        proposal_id: u64,
+        keeper: Address,
+    ) -> Result<(), GovernanceError> {
         let mut proposal: Proposal = env
             .storage()
             .persistent()
@@ -102,7 +108,9 @@ impl GovernanceExecutionContract {
         proposal.status = ProposalStatus::Executed;
         proposal.executed_by = Some(keeper.clone());
 
-        env.storage().persistent().set(&DataKey::Proposal(proposal_id), &proposal);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Proposal(proposal_id), &proposal);
 
         env.events().publish(
             (symbol_short!("gov_exec"),),

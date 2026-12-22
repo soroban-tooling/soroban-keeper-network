@@ -2,8 +2,9 @@
 
 use super::*;
 use soroban_sdk::{
+    symbol_short,
     testutils::{Address as _, Ledger},
-    symbol_short, Address, Env,
+    Address, Env,
 };
 
 #[test]

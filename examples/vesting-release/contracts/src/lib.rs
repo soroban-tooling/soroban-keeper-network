@@ -122,8 +122,8 @@ impl VestingContract {
         let tranches_elapsed_u64 = elapsed / schedule.tranche_interval_seconds;
         let tranches_elapsed = tranches_elapsed_u64.min(schedule.num_tranches as u64) as u32;
 
-        let total_vested = (schedule.total_amount * (tranches_elapsed as i128))
-            / (schedule.num_tranches as i128);
+        let total_vested =
+            (schedule.total_amount * (tranches_elapsed as i128)) / (schedule.num_tranches as i128);
 
         let releasable = total_vested.saturating_sub(schedule.released_amount);
 
@@ -175,11 +175,11 @@ impl VestingContract {
         }
 
         let elapsed = current_time.saturating_sub(schedule.start_timestamp);
-        let tranches_elapsed = (elapsed / schedule.tranche_interval_seconds)
-            .min(schedule.num_tranches as u64) as u32;
+        let tranches_elapsed =
+            (elapsed / schedule.tranche_interval_seconds).min(schedule.num_tranches as u64) as u32;
 
-        let total_vested = (schedule.total_amount * (tranches_elapsed as i128))
-            / (schedule.num_tranches as i128);
+        let total_vested =
+            (schedule.total_amount * (tranches_elapsed as i128)) / (schedule.num_tranches as i128);
 
         Ok(total_vested.saturating_sub(schedule.released_amount))
     }

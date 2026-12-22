@@ -12,6 +12,18 @@ members = [
     "contracts/governance-token",
     "indexer",
     "rust-sdk",
+    "examples/auction-settlement/contracts",
+    "examples/condition-template/contracts",
+    "examples/dca/contracts",
+    "examples/governance-execution/contracts",
+    "examples/limit-order/contracts",
+    "examples/liquidation-keeper-ts/contracts/mock-lending",
+    "examples/recurring-payment/contracts",
+    "examples/ttl-extension/contracts",
+    "examples/verifiers/hash-preimage/contracts",
+    "examples/vesting-release/contracts",
+    "rust-sdk/examples/calling-contract",
+    "rust-sdk/examples/liquidation-keeper",
 ]
 
 [workspace.dependencies]

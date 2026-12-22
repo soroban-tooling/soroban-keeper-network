@@ -1,7 +1,7 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env, Symbol,
+    contract, contracterror, contractimpl, contracttype, symbol_short, token, Address, Env,
 };
 
 #[contracterror]
@@ -84,11 +84,15 @@ impl SubscriptionContract {
             active: true,
         };
 
-        env.storage().instance().set(&DataKey::SubscriptionCount, &count);
+        env.storage()
+            .instance()
+            .set(&DataKey::SubscriptionCount, &count);
         env.storage().persistent().set(&DataKey::Sub(count), &sub);
 
         // Keep subscription storage live
-        env.storage().persistent().extend_ttl(&DataKey::Sub(count), 1000, 100000);
+        env.storage()
+            .persistent()
+            .extend_ttl(&DataKey::Sub(count), 1000, 100000);
 
         env.events().publish(
             (symbol_short!("sub_new"),),
@@ -147,11 +151,18 @@ impl SubscriptionContract {
             sub.active = false;
         }
 
-        env.storage().persistent().set(&DataKey::Sub(subscription_id), &sub);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Sub(subscription_id), &sub);
 
         env.events().publish(
             (symbol_short!("sub_pay"),),
-            (subscription_id, sub.paid_periods, sub.amount, current_ledger),
+            (
+                subscription_id,
+                sub.paid_periods,
+                sub.amount,
+                current_ledger,
+            ),
         );
 
         Ok(sub.paid_periods)
@@ -176,18 +187,21 @@ impl SubscriptionContract {
         }
 
         sub.active = false;
-        env.storage().persistent().set(&DataKey::Sub(subscription_id), &sub);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Sub(subscription_id), &sub);
 
-        env.events().publish(
-            (symbol_short!("sub_stop"),),
-            (subscription_id, subscriber),
-        );
+        env.events()
+            .publish((symbol_short!("sub_stop"),), (subscription_id, subscriber));
 
         Ok(())
     }
 
     /// Read subscription details.
-    pub fn get_subscription(env: Env, subscription_id: u64) -> Result<Subscription, SubscriptionError> {
+    pub fn get_subscription(
+        env: Env,
+        subscription_id: u64,
+    ) -> Result<Subscription, SubscriptionError> {
         env.storage()
             .persistent()
             .get(&DataKey::Sub(subscription_id))
