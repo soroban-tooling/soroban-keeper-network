@@ -128,7 +128,10 @@ fn test_every_mutating_entry_point_before_init_fails_not_initialized() {
     let bogus = soroban_sdk::BytesN::from_array(&env, &[0u8; 32]);
     let expected = Err(Ok(TreasuryError::NotInitialized));
 
-    assert_eq!(client.try_add_recipient(&caller, &recipient, &1u32), expected);
+    assert_eq!(
+        client.try_add_recipient(&caller, &recipient, &1u32),
+        expected
+    );
     assert_eq!(client.try_remove_recipient(&caller, &recipient), expected);
     assert_eq!(
         client.try_update_recipient_shares(&caller, &recipient, &1u32),

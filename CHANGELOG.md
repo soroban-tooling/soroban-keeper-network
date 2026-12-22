@@ -6,6 +6,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — treasury initialization and TTL guards, registry property tests (E23)
+
+- Treasury mutating calls now enforce `NotInitialized` before any state
+  change, and TTLs are renewed consistently on every mutation path.
+- Keeper-registry and treasury `VERSION` bumped for E23.
+- Added property tests stepping the staking dispute and slashing sequence
+  in the keeper registry.
+
 ### Added — docs link checking and task lifecycle guide
 
 - `scripts/check-md-links.py`: dependency-free checker for relative links and

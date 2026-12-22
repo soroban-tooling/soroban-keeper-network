@@ -11,8 +11,9 @@ fn advance(env: &soroban_sdk::Env, ledgers: u32) {
 }
 
 fn persistent_ttl(s: &TestSetup, key: &DataKey) -> u32 {
-    s.env
-        .as_contract(&s.treasury.address, || s.env.storage().persistent().get_ttl(key))
+    s.env.as_contract(&s.treasury.address, || {
+        s.env.storage().persistent().get_ttl(key)
+    })
 }
 
 #[test]
@@ -26,14 +27,19 @@ fn test_distribute_and_withdraw_renew_recipient_entry_ttls() {
     let balance_key = DataKey::RecipientBalance(r.clone());
     let received_key = DataKey::RecipientReceivedTotal(r.clone());
     let shares_key = DataKey::RecipientShares(r.clone());
-    let (b0, t0) = (persistent_ttl(&s, &balance_key), persistent_ttl(&s, &received_key));
+    let (b0, t0) = (
+        persistent_ttl(&s, &balance_key),
+        persistent_ttl(&s, &received_key),
+    );
 
     // Active traffic renews instance + credited recipient entries.
     s.treasury.distribute(&s.admin, &1_000i128);
     assert!(persistent_ttl(&s, &balance_key) > b0);
     assert!(persistent_ttl(&s, &received_key) > t0);
     assert!(
-        s.env.deployer().get_contract_instance_ttl(&s.treasury.address)
+        s.env
+            .deployer()
+            .get_contract_instance_ttl(&s.treasury.address)
             > INSTANCE_BUMP_LEDGERS - 1_000
     );
 
@@ -60,7 +66,10 @@ fn test_views_never_renew_ttl() {
     s.treasury.distribute(&s.admin, &1_000i128);
     advance(&s.env, 60_000);
 
-    let instance_before = s.env.deployer().get_contract_instance_ttl(&s.treasury.address);
+    let instance_before = s
+        .env
+        .deployer()
+        .get_contract_instance_ttl(&s.treasury.address);
     let balance_key = DataKey::RecipientBalance(r.clone());
     let balance_before = persistent_ttl(&s, &balance_key);
 
@@ -72,7 +81,9 @@ fn test_views_never_renew_ttl() {
     let _ = s.treasury.total_distributed();
 
     assert_eq!(
-        s.env.deployer().get_contract_instance_ttl(&s.treasury.address),
+        s.env
+            .deployer()
+            .get_contract_instance_ttl(&s.treasury.address),
         instance_before
     );
     assert_eq!(persistent_ttl(&s, &balance_key), balance_before);
