@@ -26,6 +26,7 @@ use stellar_xdr::curr::{Limits, ReadXdr, ScAddress, ScVal};
 /// in `parse.rs` rather than a runtime surprise.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RawValue {
+    Void,
     U32(u32),
     U64(u64),
     I128(i128),
@@ -34,6 +35,8 @@ pub enum RawValue {
     Address(String),
     /// Hex-encoded bytes.
     Bytes(String),
+    /// Soroban Symbol (stored as a string).
+    Symbol(String),
 }
 
 /// One event as the RPC returns it, before typed parsing.
@@ -195,6 +198,7 @@ fn decode_address(addr: &ScAddress) -> String {
 
 fn decode_scval(val: ScVal) -> Result<RawValue> {
     match val {
+        ScVal::Void => Ok(RawValue::Void),
         ScVal::U32(v) => Ok(RawValue::U32(v)),
         ScVal::U64(v) => Ok(RawValue::U64(v)),
         ScVal::I128(parts) => {
@@ -205,6 +209,7 @@ fn decode_scval(val: ScVal) -> Result<RawValue> {
         ScVal::Bool(v) => Ok(RawValue::Bool(v)),
         ScVal::Address(addr) => Ok(RawValue::Address(decode_address(&addr))),
         ScVal::Bytes(b) => Ok(RawValue::Bytes(hex::encode(b.0.to_vec()))),
+        ScVal::Symbol(sym) => Ok(RawValue::Symbol(sym.0.to_string())),
         other => Err(anyhow!(
             "unexpected value shape in event payload: {other:?}"
         )),

@@ -69,6 +69,7 @@ impl KeeperRegistry {
                 params.calldata.len(),
                 params.ttl_ledgers,
                 params.lock_ledgers,
+                &params.condition,
             )?;
             total_reward = total_reward
                 .checked_add(params.reward)
@@ -103,13 +104,20 @@ impl KeeperRegistry {
                 claimer: None,
                 claim_ledger: None,
                 lock_ledgers: params.lock_ledgers,
-                // `BatchTaskParams` has no `verifier` field yet — attaching a
-                // verifier to a batch-registered task is backlog issue 0102,
-                // separate from this batch-registration slice.
-                verifier: None,
+                verifier: params.verifier,
+                // Cloned so `params.condition` stays available for the
+                // registration event emitted below.
+                condition: params.condition.clone(),
             };
             save_task(&e, task_id, &task);
-            emit_task_registered(&e, task_id, &owner, params.reward, params.deadline);
+            emit_task_registered(
+                &e,
+                task_id,
+                &owner,
+                params.reward,
+                params.deadline,
+                params.condition,
+            );
             task_ids.push_back(task_id);
         }
 

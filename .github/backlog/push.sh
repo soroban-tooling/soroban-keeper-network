@@ -26,7 +26,7 @@
 set -euo pipefail
 
 FROM=1
-TO=600
+TO=1104
 DRY_RUN=0
 NO_HOLD=0
 REPO="${BACKLOG_REPO:-soroban-tooling/soroban-keeper-network}"
@@ -66,9 +66,9 @@ EXISTING="$(mktemp)"
 OPEN_TITLES="$(mktemp)"
 trap 'rm -f "$EXISTING" "$OPEN_TITLES"' EXIT
 if [ "$DRY_RUN" -eq 0 ]; then
-  gh issue list --repo "$REPO" --state all --limit 1000 --json title \
+  gh issue list --repo "$REPO" --state all --limit 5000 --json title \
     --jq '.[].title' > "$EXISTING"
-  gh issue list --repo "$REPO" --state open --limit 1000 --json title \
+  gh issue list --repo "$REPO" --state open --limit 5000 --json title \
     --jq '.[].title' > "$OPEN_TITLES"
 else
   : > "$EXISTING"
@@ -151,7 +151,7 @@ for file in "$ISSUE_DIR"/*.md; do
   if [ -n "$depends_on" ]; then
     IFS=',' read -ra dep_nums <<< "$depends_on"
     for dep_num in "${dep_nums[@]}"; do
-      dep_num="$(echo "$dep_num" | sed 's/^[ \t"]*//; s/[ \t"]*$//')"
+      dep_num="$(echo "$dep_num" | sed 's/^[[:space:]"]*//; s/[[:space:]"]*$//')"
       [ -z "$dep_num" ] && continue
       dep_title="$(title_for_issue_number "$dep_num")"
       [ -n "$dep_title" ] && dep_titles+=("$dep_title")
@@ -192,7 +192,7 @@ for file in "$ISSUE_DIR"/*.md; do
   if [ -n "$labels" ]; then
     IFS=',' read -ra parts <<< "$labels"
     for l in "${parts[@]}"; do
-      l="$(echo "$l" | sed 's/^[ \t"]*//; s/[ \t"]*$//')"
+      l="$(echo "$l" | sed 's/^[[:space:]"]*//; s/[[:space:]"]*$//')"
       [ -n "$l" ] && label_args+=(--label "$l")
     done
   fi

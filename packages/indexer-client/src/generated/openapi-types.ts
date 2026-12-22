@@ -62,7 +62,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Tasks a keeper has claimed or executed. */
+        /** Tasks a keeper has claimed or executed, paginated and capped. */
         get: operations["tasks_by_keeper"];
         put?: never;
         post?: never;
@@ -100,7 +100,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Tasks registered by an owner. */
+        /** Tasks registered by an owner, paginated and capped. */
         get: operations["tasks_by_owner"];
         put?: never;
         post?: never;
@@ -117,7 +117,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** One task, with its full observed history. */
+        /** One task, with its observed history bounded by limit. */
         get: operations["get_task"];
         put?: never;
         post?: never;
@@ -179,6 +179,7 @@ export interface components {
          *     silently lose precision on a bare number.
          */
         EventPayload: {
+            condition?: string | null;
             /** Format: int64 */
             deadline: number;
             owner: string;
@@ -187,6 +188,12 @@ export interface components {
             task_id: number;
             /** @enum {string} */
             type: "task_registered";
+        } | {
+            condition: string;
+            /** Format: int64 */
+            task_id: number;
+            /** @enum {string} */
+            type: "condition_not_met";
         } | {
             /**
              * Format: int32
@@ -289,7 +296,7 @@ export interface components {
          *     `(verb, noun)` topic pair.
          * @enum {string}
          */
-        EventType: "task_registered" | "task_claimed" | "task_executed" | "task_expired" | "task_cancelled" | "reward_increased" | "deadline_extended" | "rewards_withdrawn" | "paused" | "fee_updated" | "admin_transferred" | "min_reward_updated" | "fees_swept" | "initialized" | "upgraded" | "reputation_updated";
+        EventType: "task_registered" | "condition_not_met" | "task_claimed" | "task_executed" | "task_expired" | "task_cancelled" | "reward_increased" | "deadline_extended" | "rewards_withdrawn" | "paused" | "fee_updated" | "admin_transferred" | "min_reward_updated" | "fees_swept" | "initialized" | "upgraded" | "reputation_updated";
         /** @description Service liveness and how far ingestion has reached. */
         HealthResponse: {
             /** @description Whether the initial catch-up has finished. */
@@ -422,6 +429,11 @@ export interface components {
         TaskListResponse: {
             /** @description The address these tasks were selected by. */
             address: string;
+            /**
+             * Format: int64
+             * @description Pass as `after` to fetch the next page; absent at the end of the list.
+             */
+            next_cursor?: number | null;
             tasks: components["schemas"]["TaskState"][];
         };
         /**
@@ -438,6 +450,13 @@ export interface components {
              * @description Ledger the claim was taken at.
              */
             claim_ledger?: number | null;
+            /** @description Optional on-chain condition configured when the task was registered. */
+            condition?: string | null;
+            /**
+             * Format: int64
+             * @description Number of indexed claim attempts rejected by the condition.
+             */
+            condition_rejection_count: number;
             /**
              * Format: int64
              * @description Live deadline: the registered deadline with every `DeadlineExtended` applied.
@@ -553,7 +572,12 @@ export interface operations {
     };
     tasks_by_keeper: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Cursor from a previous response's next_cursor */
+                after?: number;
+                /** @description Tasks per page (default 50, max 200) */
+                limit?: number;
+            };
             header?: never;
             path: {
                 /** @description Keeper address */
@@ -579,7 +603,7 @@ export interface operations {
             query?: {
                 /** @description executions (default) or reward */
                 rank_by?: string;
-                /** @description Unix timestamp; omit for all time */
+                /** @description Unix timestamp, normalized to 60s windows; omit for all time */
                 since?: number;
                 /** @description Entries to return (default 25, max 200) */
                 limit?: number;
@@ -612,7 +636,12 @@ export interface operations {
     };
     tasks_by_owner: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Cursor from a previous response's next_cursor */
+                after?: number;
+                /** @description Tasks per page (default 50, max 200) */
+                limit?: number;
+            };
             header?: never;
             path: {
                 /** @description Owner address */
@@ -635,7 +664,10 @@ export interface operations {
     };
     get_task: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Maximum history events to return (default 50, max 200) */
+                limit?: number;
+            };
             header?: never;
             path: {
                 /** @description Task id */

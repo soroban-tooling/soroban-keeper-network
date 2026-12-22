@@ -18,10 +18,15 @@
 | Doc | What's inside |
 |-----|---------------|
 | [Live demo](docs/DEMO.md) | Deployed testnet contract + full on-chain transaction trace |
+| [Operator Dashboard](docs/DASHBOARD.md) | Operator web app guide with screenshots, CSP policy, self-hosting & CI deployment |
+| [Examples catalog](examples/README.md) | Interactive difficulty map and catalog of developer examples (quickstart, bots, subscriptions, vesting, limit orders) |
+| [Task lifecycle](docs/TASK_LIFECYCLE.md) | Pending, Claimed, Executed, Cancelled, Expired: state diagram, guards, entry points, events, costs |
 | [Architecture](docs/ARCHITECTURE.md) | Components, task lifecycle, storage, money invariants, trust model |
 | [Fuzzing & property testing](docs/FUZZING.md) | Running/adding fuzz targets, the shared invariant module, crash-to-regression convention |
 | [Verifier design (E04)](docs/VERIFIER_DESIGN.md) | `IKeeperVerifier` interface for optional on-chain proof verification |
 | [Reputation design (E07)](docs/REPUTATION_DESIGN.md) | On-chain keeper reputation scoring architecture and epic retrospective |
+| [Staking guide](docs/STAKING_GUIDE.md) | Keeper operator's guide to staking: unbonding, slashing, appeals, worked example |
+| [Reputation guide](docs/REPUTATION.md) | How the reputation score is computed, decays and is used, and what it does not affect |
 | [Indexer design](docs/INDEXER_DESIGN.md) | One instance per deployment, event-shape versioning policy |
 | [Indexer deployment](docs/INDEXER_DEPLOYMENT.md) | Provisioning, backfill, and operating an indexer instance |
 | [Batch operations (E05)](docs/BATCH_OPERATIONS.md) | Proposed `batch_register_tasks` design + integration guide |
@@ -29,13 +34,49 @@
 | [Audit scope](docs/AUDIT_SCOPE.md) | Surfaces and primary artifacts an external auditor should review, including the verifier integration |
 | [Events for a future indexer](docs/EVENTS.md) | Verifier-related event schema (epic E14 scope), field-by-field indexer purpose |
 | [Treasury events](docs/TREASURY_EVENTS.md) | Treasury event topic pairs, distribution breakdown, rebuilding recipient configuration from events |
+| [Governance events](docs/GOVERNANCE_EVENTS.md) | Governance proposal lifecycle event topic pairs, full history reconstruction, voter transparency rationale |
 | [CI](docs/CI.md) | What each CI job checks and which are advisory vs. required |
 | [Deploying & running](docs/DEPLOYING.md) | Testnet deploy walkthrough and keeper-bot operator guide |
+| [Run your first keeper](docs/RUNNING_A_KEEPER.md) | Tutorial: configure, dry-run, run and withdraw with `examples/keeper-bot` |
+| [Treasury and fees](docs/TREASURY.md) | How fees accrue, are swept and are split among recipients, with rounding |
 | [Deployments](docs/DEPLOYMENTS.md) | Canonical record of on-chain addresses |
 | [Contributing](CONTRIBUTING.md) | How to pick up an issue and open your first PR |
 | [Changelog](CHANGELOG.md) | Notable changes |
 
-**Quick start:** `make help` lists every common command (build, test, fmt, lint, wasm, optimize, bot).
+**Quick start:**
+- One-command local network quickstart: [`examples/local-quickstart`](examples/local-quickstart/)
+- Complete examples catalog & difficulty map: [`examples/README.md`](examples/README.md)
+- `make help` lists every common command (build, test, fmt, lint, wasm, optimize, bot).
+
+---
+
+## Repository Structure
+
+```text
+soroban-keeper-network/
+├── contracts/                   # Soroban smart contracts (Rust -> WASM)
+│   ├── keeper-registry/         # Core task registry, escrow, staking, reputation, fees
+│   ├── treasury/                # Protocol fee receiver and basis-point splitter
+│   ├── governance/              # Token-weighted, timelocked on-chain governance
+│   ├── governance-token/        # $KPRS voting token with historical checkpoints & vesting
+│   ├── oracle-client/           # Shared Reflector oracle client library
+│   ├── conditions/              # ITaskCondition contracts (time-window, price-threshold, oracle-deviation)
+│   └── verifiers/               # IKeeperVerifier contracts (task-bound, test-support)
+├── indexer/                     # Rust event indexer (Axum REST/WebSocket + SQLite + OpenAPI)
+├── rust-sdk/                    # Typed Rust client SDK & cross-contract helpers
+├── packages/                    # TypeScript packages
+│   ├── sdk-ts/                  # Typed TypeScript SDK (@soroban-keeper-network/sdk) + React hooks
+│   ├── indexer-client/          # Typed REST/WebSocket client for the indexer
+│   └── cli/                     # `skn` operator & developer CLI
+├── apps/
+│   └── dashboard/               # React + Vite + Freighter operator dashboard
+├── examples/                    # Reference bots (keeper-bot, keeper-bot-v2) & 14 dApp recipes
+├── fuzz/                        # libFuzzer / cargo-fuzz targets for contract invariants
+├── docs/                        # Architecture, design docs, security reviews, runbooks, mdBook site
+├── ops/                         # Docker Compose observability stack, Prometheus & Grafana configs
+├── incidents/                   # Incident response drills and templates
+└── scripts/                     # Build, deploy, WASM optimization, and CI verification scripts
+```
 
 ---
 
@@ -120,12 +161,12 @@ A **shared, permissionless, on-chain coordination layer** where:
 
 - [x] **On-chain execution verifier interface** — target contracts implement `IKeeperVerifier` and `execute_task` calls them before crediting the keeper (see [docs/VERIFIER_DESIGN.md](docs/VERIFIER_DESIGN.md)); an admin-curated allowlist and the reference verifiers (signature/oracle/tx-inclusion) remain open follow-up issues
 - [x] **Batch task registration** — `batch_register_tasks` registers up to `MAX_BATCH_SIZE` tasks in one transaction under a single owner auth, with a `max_total_reward` escrow ceiling (see [docs/BATCH_OPERATIONS.md](docs/BATCH_OPERATIONS.md))
-- [ ] **EIP-like task conditions** — on-chain `checkUpkeep` callback before claiming
-- [ ] **Keeper reputation scores** — slash stake for missed executions
-- [ ] **Keeper staking** — stake XLM or governance token for priority and dispute resolution
-- [ ] **Governance token ($KPRS)** — vote on fee parameters, upgrades, whitelists
-- [ ] **Treasury contract** — protocol fees flow to stakers
-- [ ] **Subgraph / indexer** — TheGraph-style event indexing for analytics
+- [x] **Task conditions** — optional fail-closed `ITaskCondition::is_met` callback before claiming, including batch registration and indexed rejection telemetry (see [docs/TASK_CONDITIONS_DESIGN.md](docs/TASK_CONDITIONS_DESIGN.md))
+- [x] **Keeper reputation scores** — on-chain execution/missed-lock tracking with lazy ledger decay and admin-configurable eligibility floor (see [docs/REPUTATION.md](docs/REPUTATION.md))
+- [x] **Keeper staking** — bonded stake escrow, unbonding delay, slashing & appeals, and minimum stake floor (see [docs/STAKING_GUIDE.md](docs/STAKING_GUIDE.md))
+- [x] **Governance token ($KPRS) & Governance** — checkpointed voting token and timelocked proposals over enumerated registry actions (see [docs/GOVERNANCE_DESIGN.md](docs/GOVERNANCE_DESIGN.md))
+- [x] **Treasury contract** — protocol fees sweep to `contracts/treasury` and split by basis-point shares (see [docs/TREASURY.md](docs/TREASURY.md))
+- [x] **Event indexer** — Rust REST + WebSocket event indexer with OpenAPI spec and typed client (see [docs/INDEXER_DESIGN.md](docs/INDEXER_DESIGN.md))
 
 ### Phase 3 (Vision)
 
@@ -226,7 +267,7 @@ A **shared, permissionless, on-chain coordination layer** where:
 - `calldata` MUST NOT exceed `MAX_CALLDATA_LEN` (1024 bytes), rejected with
   `CalldataTooLarge` otherwise. Empty `calldata` is accepted.
 - `reward` MUST be greater than zero.
-- MUST emit `TaskRegistered` event with `(task_id, owner, reward, deadline)`.
+- MUST emit `TaskRegistered` with `(task_id, owner, reward, deadline, condition)`.
 
 #### FR-2: Task Claiming
 - `claim_task` MUST be callable by any address (permissionless).
@@ -492,7 +533,8 @@ without breaking existing consumers.
 | Event | Emitted by | Topics | Data (in order, with type) |
 |-------|-----------|--------|----------------------------|
 | `Initialized` | `initialize` | `("init", "admin")` | `(admin: Address, reward_token: Address, fee_bps: u32)` — emitted at most once |
-| `TaskRegistered` | `register_task` | `("reg", "task")` | `(task_id: u64, owner: Address, reward: i128, deadline: u64)` |
+| `TaskRegistered` | `register_task` / `batch_register_tasks` | `("reg", "task")` | `(task_id: u64, owner: Address, reward: i128, deadline: u64, condition: Option<Address>)` |
+| `ConditionNotMet` | `claim_task` | `("condfail", "task")` | `(task_id: u64, condition: Address)` — emitted when a condition returns false or cannot be evaluated |
 | `VerifierAttached` | `register_task` | `("vattach", "task")` | `(task_id: u64, verifier: Address)` — emitted when a verifier is attached at registration |
 | `RewardIncreased` | `increase_reward` | `("topup", "task")` | `(task_id: u64, new_reward: i128)` — the new **total** reward, not the delta |
 | `DeadlineExtended` | `extend_deadline` | `("extend", "task")` | `(task_id: u64, new_deadline: u64)` |
@@ -528,10 +570,26 @@ Notes:
 - `("admin", "xfer")` is the only event whose first topic is `"admin"`; every
   other admin event uses `"admin"` as its *second* topic. Filter on both topics,
   not just one.
-- `VerifierAttached` is emitted on `register_task` when an optional verifier is attached, preserving the standard 4-tuple schema of `TaskRegistered` for backwards compatibility with existing event parsers.
+- `VerifierAttached` remains a separate event. Contract VERSION 6 expands `TaskRegistered` with the optional condition; the indexer accepts both the historical four-field payload and the new five-field payload.
 - `VerifierUpdated` follows the `FeeUpdated` / `MinRewardUpdated` before/after pattern with `(task_id, old_verifier, new_verifier)`.
 - `StakeDeposited`/`UnbondInitiated`/`StakeWithdrawn`/`Slashed`/`MinStakeUpdated`/`SlashAppealRaised`/`SlashAppealResolved` are the staking epic's events (E06, `docs/STAKING_DESIGN.md`). `Slashed`'s `reason` is a `Symbol`, not free text — see the design doc for the trust model behind `slash`'s authorization.
 - `DisputeWindowUpdated`/`ExecutionDisputed`/`ExecutionDisputeResolved`/`RewardsFinalized` cover the optional execution-dispute hold (E06, `docs/STAKING_DESIGN.md` §4.2). `RewardsFinalized` only fires for credits that actually go through a dispute-window hold; when the window is disabled (the default), `withdraw_rewards` behaves exactly as it did before this feature existed and this event is never emitted.
+
+#### Governance Events
+
+The governance contract (`contracts/governance`) emits structured lifecycle events for proposal tracking, voting auditability, and execution verification. Full specifications and the voter transparency rationale are documented in [docs/GOVERNANCE_EVENTS.md](docs/GOVERNANCE_EVENTS.md).
+
+| Event | Emitted by | Topics | Data (in order, with type) |
+|---|---|---|---|
+| `ProposalCreated` | `propose` | `("proposed", "gov")` | `(proposal_id: u64, proposer: Address, eta: u64)` |
+| `VoteCast` | `cast_vote` | `("vcast", "gov")` | `(proposal_id: u64, voter: Address, support: u32, voting_power: i128)` |
+| `ProposalPassed` | `record_outcome` | `("passed", "gov")` | `(proposal_id: u64, votes_for: i128, votes_against: i128, votes_abstain: i128)` |
+| `ProposalDefeated` | `record_outcome` | `("defeat", "gov")` | `(proposal_id: u64, votes_for: i128, votes_against: i128, votes_abstain: i128)` |
+| `ProposalQueued` | `queue_proposal` | `("queued", "gov")` | `(proposal_id: u64, eta: u64)` |
+| `ProposalExecuted` | `execute_proposal` | `("executed", "gov")` | `(proposal_id: u64,)` |
+| `ProposalExecutionFailed` | `execute_proposal` | `("exfail", "gov")` | `(proposal_id: u64, error_code: u32)` |
+| `ProposalCancelled` | `cancel_proposal` | `("cancel", "gov")` | `(proposal_id: u64,)` |
+| `AdminMigrated` | `accept_admin` | `("admin_migrated", current_admin, governance_addr)` | `(registry: Address,)` |
 
 #### Task Lifecycle State Machine
 

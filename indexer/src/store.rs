@@ -86,8 +86,9 @@ impl Store {
         let inserted = sqlx::query(
             "INSERT INTO events (
                  ledger, ledger_close_time, tx_hash, event_index,
-                 event_type, task_id, owner_address, keeper_address, payload
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 event_type, task_id, owner_address, keeper_address,
+                 condition_address, payload
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (tx_hash, event_index) DO NOTHING
              RETURNING cursor",
         )
@@ -99,6 +100,7 @@ impl Store {
         .bind(payload.task_id().map(|id| id as i64))
         .bind(payload.owner())
         .bind(payload.keeper())
+        .bind(payload.condition())
         .bind(&encoded)
         .fetch_optional(&self.pool)
         .await
@@ -179,6 +181,25 @@ impl Store {
         rows.iter().map(row_to_event).collect()
     }
 
+    /// Bounded task history, oldest first, up to `limit` events.
+    pub async fn task_history_bounded(
+        &self,
+        task_id: u64,
+        limit: u32,
+    ) -> Result<Vec<IndexedEvent>> {
+        let rows = sqlx::query(
+            "SELECT cursor, ledger, ledger_close_time, tx_hash, event_index, payload
+             FROM events WHERE task_id = ? ORDER BY cursor ASC LIMIT ?",
+        )
+        .bind(task_id as i64)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .context("reading bounded task history")?;
+
+        rows.iter().map(row_to_event).collect()
+    }
+
     /// Current state of one task, folded from its full history.
     ///
     /// Returns `None` for a task the indexer has never seen a registration
@@ -188,6 +209,84 @@ impl Store {
     pub async fn task_state(&self, task_id: u64) -> Result<Option<TaskState>> {
         let history = self.task_history(task_id).await?;
         Ok(TaskState::fold(task_id, &history))
+    }
+
+    /// Batch load task states for a slice of task ids in a single query.
+    pub async fn task_states(&self, task_ids: &[u64]) -> Result<Vec<TaskState>> {
+        if task_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut qb = sqlx::QueryBuilder::new(
+            "SELECT task_id, cursor, ledger, ledger_close_time, tx_hash, event_index, payload
+             FROM events
+             WHERE task_id IN (",
+        );
+        let mut separated = qb.separated(", ");
+        for id in task_ids {
+            separated.push_bind(*id as i64);
+        }
+        separated.push_unseparated(") ORDER BY cursor ASC");
+
+        let rows = qb
+            .build()
+            .fetch_all(&self.pool)
+            .await
+            .context("batch reading task events")?;
+
+        let mut events_by_task: std::collections::HashMap<u64, Vec<IndexedEvent>> =
+            std::collections::HashMap::new();
+        for row in rows {
+            let task_id: i64 = row.get("task_id");
+            let event = row_to_event(&row)?;
+            events_by_task
+                .entry(task_id as u64)
+                .or_default()
+                .push(event);
+        }
+
+        let mut tasks = Vec::with_capacity(task_ids.len());
+        for id in task_ids {
+            if let Some(events) = events_by_task.get(id) {
+                if let Some(task) = TaskState::fold(*id, events) {
+                    tasks.push(task);
+                }
+            }
+        }
+
+        Ok(tasks)
+    }
+
+    /// Paged task ids registered by an owner, newest first.
+    pub async fn task_ids_by_owner_paged(
+        &self,
+        owner: &str,
+        after: Option<u64>,
+        limit: u32,
+    ) -> Result<(Vec<u64>, Option<u64>)> {
+        let fetch = i64::from(limit) + 1;
+        let rows = sqlx::query(
+            "SELECT DISTINCT task_id FROM events
+             WHERE owner_address = ?1 AND task_id IS NOT NULL
+               AND (?2 IS NULL OR task_id < ?2)
+             ORDER BY task_id DESC
+             LIMIT ?3",
+        )
+        .bind(normalized_or_as_given(owner))
+        .bind(after.map(|a| a as i64))
+        .bind(fetch)
+        .fetch_all(&self.pool)
+        .await
+        .context("reading task ids by owner")?;
+
+        let has_more = rows.len() as i64 > i64::from(limit);
+        let ids: Vec<u64> = rows
+            .into_iter()
+            .take(limit as usize)
+            .map(|r| r.get::<i64, _>("task_id") as u64)
+            .collect();
+        let next_cursor = if has_more { ids.last().copied() } else { None };
+        Ok((ids, next_cursor))
     }
 
     /// Task ids registered by an owner, newest first.
@@ -206,6 +305,38 @@ impl Store {
             .iter()
             .map(|r| r.get::<i64, _>("task_id") as u64)
             .collect())
+    }
+
+    /// Paged task ids claimed or executed by a keeper, newest first.
+    pub async fn task_ids_by_keeper_paged(
+        &self,
+        keeper: &str,
+        after: Option<u64>,
+        limit: u32,
+    ) -> Result<(Vec<u64>, Option<u64>)> {
+        let fetch = i64::from(limit) + 1;
+        let rows = sqlx::query(
+            "SELECT DISTINCT task_id FROM events
+             WHERE keeper_address = ?1 AND task_id IS NOT NULL
+               AND (?2 IS NULL OR task_id < ?2)
+             ORDER BY task_id DESC
+             LIMIT ?3",
+        )
+        .bind(normalized_or_as_given(keeper))
+        .bind(after.map(|a| a as i64))
+        .bind(fetch)
+        .fetch_all(&self.pool)
+        .await
+        .context("reading task ids by keeper")?;
+
+        let has_more = rows.len() as i64 > i64::from(limit);
+        let ids: Vec<u64> = rows
+            .into_iter()
+            .take(limit as usize)
+            .map(|r| r.get::<i64, _>("task_id") as u64)
+            .collect();
+        let next_cursor = if has_more { ids.last().copied() } else { None };
+        Ok((ids, next_cursor))
     }
 
     /// Task ids a keeper has claimed or executed, newest first.
@@ -298,6 +429,94 @@ impl Store {
         Ok(())
     }
 
+    /// Open tasks (Pending or Claimed) grouped by oracle feed (oracle address + asset).
+    ///
+    /// Returns tasks that have an oracle price condition set, grouped by the
+    /// (oracle_address, asset) pair. Within each feed, tasks are ordered by
+    /// task_id descending.
+    pub async fn open_tasks_by_feed(
+        &self,
+    ) -> Result<Vec<(String, String, i128, Vec<(u64, String, i128)>)>> {
+        // Get all OraclePriceConditionSet events
+        let rows = sqlx::query(
+            "SELECT cursor, ledger, ledger_close_time, tx_hash, event_index, payload
+             FROM events
+             WHERE event_type = 'oracle_price_condition_set'
+             ORDER BY cursor ASC",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("reading oracle condition events")?;
+
+        let events: Vec<IndexedEvent> = rows.iter().map(row_to_event).collect::<Result<_>>()?;
+
+        // Build a map of task_id -> (oracle, asset, threshold)
+        let mut task_feeds: std::collections::HashMap<u64, (String, String, i128)> =
+            std::collections::HashMap::new();
+
+        for event in &events {
+            if let crate::events::EventPayload::OraclePriceConditionSet {
+                task_id,
+                oracle,
+                asset,
+                threshold,
+            } = &event.payload
+            {
+                task_feeds.insert(*task_id, (oracle.clone(), asset.clone(), threshold.0));
+            }
+        }
+
+        // Get all open tasks (pending or claimed) with their state
+        let open_tasks = sqlx::query(
+            "SELECT DISTINCT task_id FROM events
+             WHERE (event_type = 'task_registered' OR event_type = 'task_claimed')
+             AND task_id IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("reading open tasks")?;
+
+        let mut result: std::collections::HashMap<
+            String,
+            (String, String, i128, Vec<(u64, String, i128)>),
+        > = std::collections::HashMap::new();
+
+        for row in open_tasks {
+            let task_id = row.get::<i64, _>("task_id") as u64;
+
+            // Only include tasks that have an oracle condition set
+            if let Some((oracle, asset, threshold)) = task_feeds.get(&task_id) {
+                // Get the task state to verify it's actually open
+                if let Some(state) = self.task_state(task_id).await? {
+                    // Only include if status is Pending or Claimed
+                    if state.status == crate::state::TaskStatus::Pending
+                        || state.status == crate::state::TaskStatus::Claimed
+                    {
+                        let feed_key = format!("{}:{}", oracle, asset);
+                        let entry = result.entry(feed_key.clone()).or_insert_with(|| {
+                            (oracle.clone(), asset.clone(), *threshold, Vec::new())
+                        });
+                        entry.3.push((task_id, state.owner.clone(), state.reward.0));
+                    }
+                }
+            }
+        }
+
+        // Convert to sorted result
+        let mut result_vec: Vec<_> = result
+            .into_iter()
+            .map(|(_, (oracle, asset, threshold, mut tasks))| {
+                tasks.sort_by(|a, b| b.0.cmp(&a.0)); // Sort tasks by id descending
+                (oracle, asset, threshold, tasks)
+            })
+            .collect();
+
+        // Sort by oracle address, then asset
+        result_vec.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+        Ok(result_vec)
+    }
+
     /// The pool, for queries defined in other modules.
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
@@ -338,6 +557,7 @@ mod tests {
             owner: owner.into(),
             reward: I128(reward),
             deadline: 5_000,
+            condition: None,
         }
     }
 
@@ -629,6 +849,7 @@ mod tests {
                     "owner_address",
                     "keeper_address",
                     "payload",
+                    "condition_address",
                 ][..],
             ),
             (
