@@ -340,12 +340,19 @@ impl GovernanceToken {
             .storage()
             .persistent()
             .get::<DataKey, AllowanceValue>(&key)
-            .unwrap();
-        let next_val = AllowanceValue {
-            amount: current_allowance - amount,
-            expiration_ledger: val.expiration_ledger,
-        };
-        env.storage().persistent().set(&key, &next_val);
+            .ok_or(TokenError::InsufficientAllowance)?;
+        let remaining_allowance = current_allowance - amount;
+        
+        if remaining_allowance == 0 {
+            env.storage().persistent().remove(&key);
+        } else {
+            let next_val = AllowanceValue {
+                amount: remaining_allowance,
+                expiration_ledger: val.expiration_ledger,
+            };
+            env.storage().persistent().set(&key, &next_val);
+            env.storage().persistent().extend_ttl(&key, 100_000, 300_000);
+        }
 
         env.events()
             .publish((Symbol::new(&env, "transfer"), from, to), amount);
@@ -417,12 +424,19 @@ impl GovernanceToken {
             .storage()
             .persistent()
             .get::<DataKey, AllowanceValue>(&key)
-            .unwrap();
-        let next_val = AllowanceValue {
-            amount: current_allowance - amount,
-            expiration_ledger: val.expiration_ledger,
-        };
-        env.storage().persistent().set(&key, &next_val);
+            .ok_or(TokenError::InsufficientAllowance)?;
+        let remaining_allowance = current_allowance - amount;
+        
+        if remaining_allowance == 0 {
+            env.storage().persistent().remove(&key);
+        } else {
+            let next_val = AllowanceValue {
+                amount: remaining_allowance,
+                expiration_ledger: val.expiration_ledger,
+            };
+            env.storage().persistent().set(&key, &next_val);
+            env.storage().persistent().extend_ttl(&key, 100_000, 300_000);
+        }
 
         env.events()
             .publish((Symbol::new(&env, "burn"), from), amount);
