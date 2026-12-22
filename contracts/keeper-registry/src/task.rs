@@ -327,8 +327,11 @@ impl KeeperRegistry {
         }
 
         bump_instance(&e);
-        if let Some(missed) = missed_claimer {
-            record_missed_claim(&e, &missed);
+        if let Some(missed) = &missed_claimer {
+            // Skip reputation accounting for self-claim takeovers (missed == task.owner)
+            if missed != &task.owner {
+                record_missed_claim(&e, missed);
+            }
         }
         task.status = TaskStatus::Claimed;
         task.claimer = Some(keeper.clone());
@@ -451,7 +454,10 @@ impl KeeperRegistry {
             credit_keeper(&e, &keeper, keeper_net)?;
         }
         accrue_fee(&e, fee)?;
-        record_success(&e, &keeper);
+        // Skip reputation accounting for self-executed tasks (keeper == task.owner)
+        if keeper != task.owner {
+            record_success(&e, &keeper);
+        }
 
         task.status = TaskStatus::Executed;
         save_task(&e, task_id, &task);
@@ -487,6 +493,14 @@ impl KeeperRegistry {
         // Effects before interaction: a re-entrant cancel must find the task
         // already Cancelled and be rejected by the status guard above.
         let refund = task.reward;
+        
+        // Record missed claim for the previous claimer (unless it's the owner)
+        if let Some(claimer) = &task.claimer {
+            if claimer != &task.owner {
+                record_missed_claim(&e, claimer);
+            }
+        }
+        
         task.status = TaskStatus::Cancelled;
         save_task(&e, task_id, &task);
 
@@ -521,6 +535,14 @@ impl KeeperRegistry {
         // now sees status Expired and is rejected by the guard above, so the
         // refund can never be paid twice out of the contract's pooled escrow.
         bump_instance(&e);
+        
+        // Record missed claim for the previous claimer (unless it's the owner)
+        if let Some(claimer) = &task.claimer {
+            if claimer != &task.owner {
+                record_missed_claim(&e, claimer);
+            }
+        }
+        
         task.status = TaskStatus::Expired;
         save_task(&e, task_id, &task);
 
