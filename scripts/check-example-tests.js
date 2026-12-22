@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 "use strict";
 
-// Fails if any Node example under examples/ lacks a `test` script, so a new
-// example cannot be added without a command CI can run. Rust examples under
-// rust-sdk/examples/ are reported but not enforced; see docs/CI.md.
+// Fails if any Node example under examples/ lacks a `test` script, or if any Rust
+// example crate (examples/ or rust-sdk/examples/) is not a member of the root Cargo
+// workspace, so a new example cannot be added without a command CI can run.
+// See docs/CI.md.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -43,11 +44,38 @@ for (const entry of fs.readdirSync(path.join(root, "examples"), { withFileTypes:
   checkExampleDir(`examples/${entry.name}`, path.join(root, "examples", entry.name));
 }
 
-const rustDir = path.join(root, "rust-sdk", "examples");
-if (fs.existsSync(rustDir)) {
-  for (const entry of fs.readdirSync(rustDir, { withFileTypes: true })) {
+// Rust example crates must be root workspace members: that is what lets CI run
+// them with `cargo test --locked` (scripts/test-examples.sh discovers them from
+// `cargo metadata`). A crate outside the workspace would be silently skipped.
+const rootManifest = fs.readFileSync(path.join(root, "Cargo.toml"), "utf8");
+const members = new Set(
+  [...rootManifest.matchAll(/^\s*"([^"]+)",?\s*$/gm)].map((m) => m[1]),
+);
+
+function findCargoManifests(absDir, out) {
+  for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+    if (entry.name === "node_modules" || entry.name === "target" || entry.name.startsWith(".")) {
+      continue;
+    }
+    const abs = path.join(absDir, entry.name);
     if (entry.isDirectory()) {
-      console.log(`note rust-sdk/examples/${entry.name}: Rust example, not covered by this check`);
+      findCargoManifests(abs, out);
+    } else if (entry.name === "Cargo.toml") {
+      out.push(path.dirname(abs));
+    }
+  }
+  return out;
+}
+
+for (const base of ["examples", path.join("rust-sdk", "examples")]) {
+  const absBase = path.join(root, base);
+  if (!fs.existsSync(absBase)) continue;
+  for (const crateDir of findCargoManifests(absBase, [])) {
+    const rel = path.relative(root, crateDir).split(path.sep).join("/");
+    if (members.has(rel)) {
+      console.log(`ok  ${rel}: workspace member (tested by scripts/test-examples.sh rust)`);
+    } else {
+      missing.push(`${rel}: Rust example is not a member of the root Cargo workspace`);
     }
   }
 }
