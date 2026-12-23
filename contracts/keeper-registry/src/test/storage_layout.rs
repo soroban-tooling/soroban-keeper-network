@@ -184,6 +184,7 @@ fn every_registry_key_encodes_to_a_distinct_xdr_value() {
         DataKey::PendingReward(a.clone()).to_xdr(&env),
         DataKey::SlashHistory(a.clone()).to_xdr(&env),
         DataKey::ReputationFloor.to_xdr(&env),
+        DataKey::PendingAdmin.to_xdr(&env),
         // Separate enum, same contract's storage namespace.
         ReputationKey::Keeper(a.clone()).to_xdr(&env),
     ];

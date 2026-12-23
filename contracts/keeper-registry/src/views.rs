@@ -65,6 +65,11 @@ impl KeeperRegistry {
     pub fn admin(e: Env) -> Option<Address> {
         e.storage().instance().get(&DataKey::Admin)
     }
+
+    /// Returns the address currently proposed as the next admin, if any.
+    pub fn pending_admin(e: Env) -> Option<Address> {
+        e.storage().instance().get(&DataKey::PendingAdmin)
+    }
     pub fn get_fee_bps(e: Env) -> u32 {
         fee_bps(&e)
     }

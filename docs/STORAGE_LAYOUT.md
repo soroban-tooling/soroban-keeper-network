@@ -244,6 +244,7 @@ either:
 | `PendingReward(Address)` | persistent | `Vec<PendingCredit>` | `add_pending_credit`, `finalize_rewards`, `dispute_execution`, `resolve_execution_dispute`; removed when empty | 50,000 / 100,000 via the single `save_pending_credits` helper on every write | **FUNDS LOST** — undisputed credits can no longer finalize or be withdrawn |
 | `SlashHistory(Address)` | persistent | `SlashHistory` | `write_slash_history` | `KEEPER_STAKE_BUMP_THRESHOLD` 50,000 / 100,000 | informational only — no direct fund loss |
 | `ReputationFloor` | instance | `u32` | `set_reputation_floor` | shared instance TTL | floor silently reads as 0, not a direct fund loss |
+| `PendingAdmin` | instance | `Address` | `propose_admin`, `accept_admin`, `cancel_admin_transfer` | shared instance TTL, bumped on every mutation | pending transfer lost; current admin stays in place and the handoff can be re-proposed |
 | `ReputationKey::Keeper(Address)` | persistent | `ReputationRecord` | `reputation::update` (success / missed claim) | `REPUTATION_TTL_THRESHOLD` 50,000 / `REPUTATION_TTL_LEDGERS` 6,300,000 on every write | informational only — score resets to zero, no direct fund loss, but a keeper above an admin-set floor loses eligibility |
 <!-- END REGISTRY KEY MATRIX -->
 

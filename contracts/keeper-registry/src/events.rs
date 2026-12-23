@@ -111,6 +111,22 @@ pub fn emit_admin_transferred(e: &Env, old_admin: &Address, new_admin: &Address)
     );
 }
 
+/// Emits an `(admin, prop)` event when the current admin proposes a successor.
+pub fn emit_admin_transfer_proposed(e: &Env, current_admin: &Address, pending_admin: &Address) {
+    e.events().publish(
+        (symbol_short!("admin"), symbol_short!("prop")),
+        (current_admin.clone(), pending_admin.clone()),
+    );
+}
+
+/// Emits an `(admin, canc)` event when a pending admin transfer is cancelled.
+pub fn emit_admin_transfer_cancelled(e: &Env, current_admin: &Address, pending_admin: &Address) {
+    e.events().publish(
+        (symbol_short!("admin"), symbol_short!("canc")),
+        (current_admin.clone(), pending_admin.clone()),
+    );
+}
+
 pub fn emit_min_reward_updated(e: &Env, old_min: i128, new_min: i128) {
     e.events().publish(
         (symbol_short!("minrwd"), symbol_short!("admin")),

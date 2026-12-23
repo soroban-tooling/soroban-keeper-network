@@ -44,6 +44,9 @@ adding a row fails `cargo test`. That test is the guarantee behind the word
 | `set_min_reward` | current admin | allowed (admin action) | `require_admin`; `min_reward >= 0`. |
 | `set_reputation_floor` | current admin | allowed (admin action) | `require_admin`; `floor_bps <= MAX_REPUTATION_FLOOR_BPS`. |
 | `transfer_admin` | current admin **and** incoming admin | allowed (admin action) | `require_admin`; `new_admin.require_auth()` — the role can never move to an address that did not consent. |
+| `propose_admin` | current admin | allowed (admin action) | `require_admin`; stores `PendingAdmin`, bumps instance TTL, emits an admin-transfer proposal event. |
+| `accept_admin` | pending admin | allowed (admin action) | `pending_admin.require_auth()`; requires a stored `PendingAdmin` equal to the caller (`Unauthorized` otherwise); moves `Admin`, clears `PendingAdmin`, bumps instance TTL, emits the transfer event. |
+| `cancel_admin_transfer` | current admin | allowed (admin action) | `require_admin`; clears `PendingAdmin`, bumps instance TTL, emits a cancellation event when a transfer was pending. |
 | `upgrade` | current admin | allowed (admin action) | `require_admin`; `Upgraded` event is emitted **before** `update_current_contract_wasm` so the audit record does not depend on the new code's semantics. |
 | `sweep_fees` | current admin | allowed (admin action) | `require_admin`; `amount > 0`; `amount <= FeesAccrued`, so a sweep can never reach task escrow or keeper balances; CEI — `FeesAccrued` is debited before the token transfer. |
 | `register_task` | `owner` | **BLOCKED** | `require_not_paused`; `owner.require_auth()`; `validate_task_params` (reward positive and >= min reward, deadline in the future, calldata <= `MAX_CALLDATA_LEN`, lock in `[MIN_LOCK_LEDGERS, MAX_LOCK_LEDGERS]`, TTL >= `MIN_TTL_LEDGERS` and >= deadline coverage); escrow transfer precedes the task write. |
@@ -73,6 +76,7 @@ adding a row fails `cargo test`. That test is the guarantee behind the word
 | `task_count` | **permissionless** view | allowed | none — returns 0 while unset. |
 | `keeper_balance` | **permissionless** view | allowed | none — returns 0 while unset; deliberately does **not** renew the entry's TTL (see `docs/STORAGE_LAYOUT.md`). |
 | `admin` | **permissionless** view | allowed | none — returns `None` while uninitialised. |
+| `pending_admin` | **permissionless** view | allowed | none — returns `None` while no transfer is pending. |
 | `get_fee_bps` | **permissionless** view | allowed | none — falls back to `DEFAULT_FEE_BPS` (0) while unset. |
 | `is_paused` | **permissionless** view | allowed | none — returns false while unset. |
 | `reward_token_address` | **permissionless** view | allowed | none — returns `None` while unset. |

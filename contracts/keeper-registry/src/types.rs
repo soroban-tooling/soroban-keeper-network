@@ -66,6 +66,10 @@ pub enum DataKey {
     /// Minimum stored reputation score, in basis points, a keeper needs to
     /// claim a task. Default 0, which disables the check.
     ReputationFloor,
+    /// Address proposed as the next admin by a two-step transfer, awaiting
+    /// acceptance via `accept_admin`. Appended last so existing variant
+    /// discriminants keep their XDR encodings.
+    PendingAdmin,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
