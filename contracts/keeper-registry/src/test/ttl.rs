@@ -7,8 +7,8 @@ use soroban_sdk::{
 
 use super::common::*;
 use crate::{
-    DataKey, KeeperError, INSTANCE_BUMP_LEDGERS, INSTANCE_BUMP_THRESHOLD,
-    KEEPER_BALANCE_BUMP_LEDGERS, KEEPER_BALANCE_BUMP_THRESHOLD,
+    DataKey, KeeperError, TaskType, INSTANCE_BUMP_LEDGERS, INSTANCE_BUMP_THRESHOLD,
+    KEEPER_BALANCE_BUMP_LEDGERS, KEEPER_BALANCE_BUMP_THRESHOLD, TERMINAL_TASK_TTL_LEDGERS,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -256,4 +256,76 @@ fn test_upgrade_by_non_admin_fails() {
         s.env.events().all().is_empty(),
         "a rejected non-admin upgrade must not emit an Upgraded event"
     );
+}
+
+// Issue #1002: live (Pending/Claimed) tasks extend their persistent TTL by the
+// full `task.ttl_ledgers`, whereas terminal (Executed/Cancelled/Expired) tasks
+// only request the bounded `TERMINAL_TASK_TTL_LEDGERS` audit window so closing
+// out a long-lived task does not pay full archival rent on a dead record.
+#[test]
+fn test_terminal_task_does_not_extend_to_full_task_ttl() {
+    let s = setup_with_ttl_cap(250_000);
+    let keeper = Address::generate(&s.env);
+    let long_ttl = 200_000u32;
+    let deadline = s.env.ledger().timestamp() + 3_600;
+
+    let live_id = s.registry.register_task(
+        &s.admin,
+        &TaskType::Liquidation,
+        &calldata(&s.env),
+        &1_000i128,
+        &deadline,
+        &long_ttl,
+        &120u32,
+        &None,
+        &None,
+    );
+    let terminal_id = s.registry.register_task(
+        &s.admin,
+        &TaskType::Liquidation,
+        &calldata(&s.env),
+        &1_000i128,
+        &deadline,
+        &long_ttl,
+        &120u32,
+        &None,
+        &None,
+    );
+
+    // Advance most of the way through the initial TTL so any extension on the
+    // next mutation is clearly observable.
+    let advance_by = 190_000u32;
+    // Keep the contract instance alive while the tasks age toward expiry.
+    s.env.as_contract(&s.registry.address, || {
+        s.env.storage().instance().extend_ttl(250_000, 250_000);
+    });
+    advance(&s.env, advance_by, 0);
+
+    // Claiming (non-terminal) must bump TTL back up to full `long_ttl`.
+    s.registry.claim_task(&keeper, &live_id);
+    let live_ttl = s.env.as_contract(&s.registry.address, || {
+        s.env
+            .storage()
+            .persistent()
+            .get_ttl(&DataKey::Task(live_id))
+    });
+    assert!(
+        live_ttl >= long_ttl - 1_000,
+        "expected live task TTL near {long_ttl}, got {live_ttl}"
+    );
+
+    // Cancelling (terminal) must only extend to `TERMINAL_TASK_TTL_LEDGERS`,
+    // not back up to `long_ttl`.
+    s.registry.cancel_task(&s.admin, &terminal_id);
+    let terminal_ttl = s.env.as_contract(&s.registry.address, || {
+        s.env
+            .storage()
+            .persistent()
+            .get_ttl(&DataKey::Task(terminal_id))
+    });
+    assert!(
+        terminal_ttl <= TERMINAL_TASK_TTL_LEDGERS + 1_000,
+        "expected terminal task TTL <= {TERMINAL_TASK_TTL_LEDGERS}, got {terminal_ttl}"
+    );
+    assert!(terminal_ttl < live_ttl);
 }
