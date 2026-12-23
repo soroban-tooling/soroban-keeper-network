@@ -13,7 +13,7 @@
 //! This contract is the simplest useful second reference condition after the
 //! price-threshold (issue 0397). It doubles as a minimal template for
 //! condition authors: one `initialize` entry point that validates and stores
-//! configuration once, and one `check` entry point that implements `ICondition`
+//! configuration once, and one `is_met` entry point that implements `ICondition`
 //! and never panics.
 //!
 //! # Interface
@@ -59,7 +59,7 @@ pub const CONDITION_BUMP_THRESHOLD: u32 = 50_000;
 pub trait ICondition {
     /// Returns `true` if the task's condition is currently met and the claim
     /// may proceed.  Must never panic — any error path must return `false`.
-    fn check(env: Env, task_id: u64) -> bool;
+    fn is_met(env: Env, task_id: u64) -> bool;
 }
 
 // -----------------------------------------------------------------------------
@@ -146,7 +146,7 @@ impl TimeWindowCondition {
         Ok(())
     }
 
-    // -- check ----------------------------------------------------------------
+    // -- is_met ---------------------------------------------------------------
     //
     // Returns `true` if the current ledger timestamp falls inside the window:
     //   start <= now < end
@@ -161,7 +161,7 @@ impl TimeWindowCondition {
     // leaks budget and produces a confusing host error rather than a typed
     // response, so panics must be avoided entirely.
 
-    pub fn check(env: Env, _task_id: u64) -> bool {
+    pub fn is_met(env: Env, _task_id: u64) -> bool {
         // Fail closed if not yet initialised.
         if !env
             .storage()
