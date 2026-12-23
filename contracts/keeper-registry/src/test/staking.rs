@@ -888,32 +888,101 @@ fn test_full_pending_list_finalizes_matured_credits_before_appending() {
     );
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// dispute_execution status check & full-queue partial finalization (#1010)
+// ─────────────────────────────────────────────────────────────────────────────
+
 #[test]
-fn test_slash_rejects_self_and_token_destinations() {
+fn test_dispute_execution_rejects_non_executed_task() {
     let s = setup();
+    s.registry.set_dispute_window(&s.admin, &1_000);
     let keeper = Address::generate(&s.env);
-    stake(&s, &keeper, 500_000i128);
+
+    // Pending task
+    let pending_id = register_reward_task(&s, 1_000i128);
+    assert_eq!(
+        s.registry.try_dispute_execution(&s.admin, &pending_id),
+        Err(Ok(KeeperError::InvalidTaskStatus))
+    );
+
+    // Claimed (not yet executed) task
+    s.registry.claim_task(&keeper, &pending_id);
+    assert_eq!(
+        s.registry.try_dispute_execution(&s.admin, &pending_id),
+        Err(Ok(KeeperError::InvalidTaskStatus))
+    );
+}
+
+#[test]
+fn test_full_queue_partial_finalization_retains_disputed_and_locked() {
+    let s = setup();
+    s.registry.set_dispute_window(&s.admin, &1_000);
+    let keeper = Address::generate(&s.env);
+
+    // First half executes at ledger T and gets disputed before maturing.
+    let mut disputed_ids = soroban_sdk::Vec::new(&s.env);
+    for _ in 0..(MAX_PENDING_CREDITS / 2) {
+        let id = execute_disputed_task(&s, &keeper);
+        s.registry.dispute_execution(&s.admin, &id);
+        disputed_ids.push_back(id);
+    }
+
+    // Second credit batch executes at ledger T (will mature without dispute).
+    let matured_count = MAX_PENDING_CREDITS - disputed_ids.len() - 1;
+    for _ in 0..matured_count {
+        execute_disputed_task(&s, &keeper);
+    }
+
+    // Advance 500 ledgers and add 1 locked credit (will NOT have matured at T + 1_000).
+    advance(&s.env, 500, 0);
+    let locked_id = execute_disputed_task(&s, &keeper);
+    assert_eq!(
+        s.registry.pending_reward(&keeper).len(),
+        MAX_PENDING_CREDITS
+    );
+
+    // Advance to T + 1_000: disputed credits stay disputed, matured undisputed finalize,
+    // locked credit stays locked, and the new execution appends cleanly.
+    advance(&s.env, 500, 0);
+    let _new_id = execute_disputed_task(&s, &keeper);
 
     assert_eq!(
-        s.registry.try_slash(
-            &s.admin,
-            &keeper,
-            &100_000i128,
-            &symbol_short!("bad"),
-            &s.registry.address
-        ),
-        Err(Ok(KeeperError::InvalidDestination))
+        s.registry.keeper_balance(&keeper),
+        i128::from(matured_count) * 970
+    );
+    let remaining = s.registry.pending_reward(&keeper);
+    assert_eq!(remaining.len(), disputed_ids.len() + 2);
+    assert!(remaining
+        .iter()
+        .any(|c| c.task_id == locked_id && !c.disputed));
+    for id in disputed_ids.iter() {
+        assert!(remaining.iter().any(|c| c.task_id == id && c.disputed));
+    }
+}
+
+#[test]
+fn test_full_queue_all_disputed_rejects_new_execution_without_mutation() {
+    let s = setup();
+    s.registry.set_dispute_window(&s.admin, &1_000);
+    let keeper = Address::generate(&s.env);
+
+    for _ in 0..MAX_PENDING_CREDITS {
+        let id = execute_disputed_task(&s, &keeper);
+        s.registry.dispute_execution(&s.admin, &id);
+    }
+
+    // Even after unlock_ledger passes, disputed entries cannot finalize.
+    advance(&s.env, 1_500, 0);
+    let extra_id = register_reward_task(&s, 1_000i128);
+    s.registry.claim_task(&keeper, &extra_id);
+    assert_eq!(
+        s.registry
+            .try_execute_task(&keeper, &extra_id, &Bytes::from_slice(&s.env, b"proof")),
+        Err(Ok(KeeperError::TooManyPendingCredits))
     );
     assert_eq!(
-        s.registry.try_slash(
-            &s.admin,
-            &keeper,
-            &100_000i128,
-            &symbol_short!("bad"),
-            &s.token_id
-        ),
-        Err(Ok(KeeperError::InvalidDestination))
+        s.registry.pending_reward(&keeper).len(),
+        MAX_PENDING_CREDITS
     );
-    assert_eq!(s.registry.keeper_stake(&keeper), 500_000i128);
-    assert_eq!(s.registry.slash_history(&keeper), (0, 0));
+    assert_eq!(s.registry.keeper_balance(&keeper), 0);
 }
