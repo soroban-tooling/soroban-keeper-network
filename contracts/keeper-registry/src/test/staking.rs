@@ -887,3 +887,20 @@ fn test_full_pending_list_finalizes_matured_credits_before_appending() {
         i128::from(MAX_PENDING_CREDITS) * 970
     );
 }
+
+#[test]
+fn slash_history_reverted_when_sole_slash_appeal_upheld() {
+    let s = setup_with_token();
+    let keeper = Address::generate(&s.env);
+    let treasury = Address::generate(&s.env);
+    s.token_admin.mint(&keeper, &1_000);
+    s.token_admin.mint(&s.admin, &500);
+    s.registry.stake_deposit(&keeper, &1_000);
+
+    let slash_id = s.registry.slash(&s.admin, &keeper, &400, &treasury);
+    assert_eq!(s.registry.slash_history(&keeper), (1, 400));
+
+    s.registry.raise_slash_appeal(&keeper, &slash_id);
+    s.registry.resolve_slash_appeal(&s.admin, &slash_id, &true);
+    assert_eq!(s.registry.slash_history(&keeper), (0, 0));
+}

@@ -273,6 +273,32 @@ pub(crate) fn write_slash_history(
     Ok(())
 }
 
+/// Reverts one slash incident from `SlashHistory` when a slash appeal is
+/// upheld (#996). Removes the storage entry if `count` reaches zero; otherwise
+/// renews its TTL.
+pub(crate) fn revert_slash_history(e: &Env, keeper: &Address, amount: i128) {
+    let current = read_slash_history(e, keeper);
+    let count = current.count.saturating_sub(1);
+    let total_slashed = current.total_slashed.saturating_sub(amount);
+    let key = DataKey::SlashHistory(keeper.clone());
+    if count == 0 {
+        e.storage().persistent().remove(&key);
+    } else {
+        e.storage().persistent().set(
+            &key,
+            &SlashHistory {
+                count,
+                total_slashed,
+            },
+        );
+        e.storage().persistent().extend_ttl(
+            &key,
+            KEEPER_STAKE_BUMP_THRESHOLD,
+            KEEPER_STAKE_BUMP_LEDGERS,
+        );
+    }
+}
+
 /// Adds `amount` to the swept-able protocol fee accumulator (instance storage).
 pub(crate) fn accrue_fee(e: &Env, amount: i128) -> Result<(), KeeperError> {
     if amount == 0 {
