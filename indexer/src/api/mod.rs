@@ -240,27 +240,11 @@ async fn stash_matched_route(mut request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// Build the CORS layer from the configured allowed origins.
-///
-/// Origins are matched exactly. An empty list grants no origin CORS headers,
-/// and a disallowed origin receives no `Access-Control-Allow-Origin`, which
-/// is what makes browsers block the cross-origin read.
-fn cors_layer(allowed_origins: &[String]) -> CorsLayer {
-    let origins: Vec<HeaderValue> = allowed_origins
-        .iter()
-        .filter_map(|origin| HeaderValue::from_str(origin).ok())
-        .collect();
-    CorsLayer::new()
-        .allow_origin(AllowOrigin::list(origins))
-        .allow_methods([Method::GET, Method::OPTIONS])
-        .allow_headers([header::AUTHORIZATION, HeaderName::from_static("x-api-key")])
-}
-
-/// Build the API router with a pre-configured rate limiter.
-pub fn router_with_limiter(
+/// Build the API router with a pre-configured rate limiter and WebSocket limits.
+pub fn router_with_limits(
     state: ApiState,
     limiter: Arc<RateLimiter>,
-    allowed_origins: &[String],
+    ws_limits: Arc<websocket::WebSocketLimits>,
 ) -> Router {
     let metrics = state.metrics.clone();
     Router::new()
@@ -268,7 +252,7 @@ pub fn router_with_limiter(
         .route("/v1/stream", get(websocket::subscribe))
         .route("/metrics", get(metrics_handler))
         .with_state(state)
-        .layer(Extension(Arc::new(websocket::WebSocketLimits::default())))
+        .layer(Extension(ws_limits))
         .layer(axum::middleware::from_fn_with_state(
             limiter,
             rate_limit::enforce,
@@ -286,6 +270,15 @@ pub fn router_with_limiter(
         // Outermost: preflights are answered before the rate limiter, and
         // every response, including rejections, carries CORS headers.
         .layer(cors_layer(allowed_origins))
+}
+
+/// Build the API router with a pre-configured rate limiter.
+pub fn router_with_limiter(state: ApiState, limiter: Arc<RateLimiter>) -> Router {
+    router_with_limits(
+        state,
+        limiter,
+        Arc::new(websocket::WebSocketLimits::default()),
+    )
 }
 
 /// Build the API router, rate limited per client (by `X-API-Key`, else IP)
@@ -381,6 +374,7 @@ mod tests {
             "soroban_indexer_cache_hit_ratio",
             "soroban_indexer_rate_limit_rejections_total",
             "soroban_indexer_websocket_connections",
+            "soroban_indexer_websocket_rejections_total",
         ] {
             assert!(
                 text.contains(&format!("# TYPE {family}")),

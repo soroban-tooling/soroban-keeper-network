@@ -123,6 +123,7 @@ secrets, but they still describe your deployment.
 | `soroban_indexer_cache_hit_ratio` | gauge | none | Leaderboard cache hits divided by lookups; `0` before any lookup |
 | `soroban_indexer_rate_limit_rejections_total` | counter | none | Responses rejected with 429 |
 | `soroban_indexer_websocket_connections` | gauge | none | Open WebSocket subscriptions |
+| `soroban_indexer_websocket_rejections_total` | counter | `reason` | WebSocket upgrade requests rejected, by reason |
 
 Route labels come from the router's matched template. Unmatched paths are
 collapsed by replacing long identifier-like segments, so a caller cannot create
