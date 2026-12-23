@@ -41,6 +41,7 @@ pub enum GovernanceError {
     Unauthorized = 15,
     ArithmeticOverflow = 16,
     InsufficientVotingPower = 17,
+    TreasuryCallFailed = 18,
 }
 
 #[contracttype]
@@ -570,7 +571,7 @@ impl GovernanceContract {
             return Err(GovernanceError::TimelockNotElapsed);
         }
 
-        // Dispatch meta-governance and KeeperRegistry actions
+        // Apply parameter mutations and contract upgrades
         let gov_addr = env.current_contract_address();
         match &proposal.action {
             GovernableAction::SetVotingPeriod(period) => {
@@ -587,28 +588,29 @@ impl GovernanceContract {
                     .instance()
                     .set(&DataKey::ProposalThreshold, thresh);
             }
-            GovernableAction::SetFeeBps(bps) => {
+            GovernableAction::UpgradeRegistry(new_wasm_hash) => {
                 let args: soroban_sdk::Vec<Val> =
-                    vec![&env, gov_addr.into_val(&env), (*bps).into_val(&env)];
-                Self::internal_invoke_registry(&env, proposal_id, "set_fee_bps", args)?;
+                    vec![&env, gov_addr.into_val(&env), new_wasm_hash.into_val(&env)];
+                Self::internal_invoke_target(
+                    &env,
+                    proposal_id,
+                    &DataKey::Registry,
+                    "upgrade",
+                    args,
+                    GovernanceError::RegistryCallFailed,
+                )?;
             }
-            GovernableAction::SetMinReward(min_reward) => {
+            GovernableAction::UpgradeTreasury(new_wasm_hash) => {
                 let args: soroban_sdk::Vec<Val> =
-                    vec![&env, gov_addr.into_val(&env), (*min_reward).into_val(&env)];
-                Self::internal_invoke_registry(&env, proposal_id, "set_min_reward", args)?;
-            }
-            GovernableAction::SetReputationFloor(floor_bps) => {
-                let args: soroban_sdk::Vec<Val> =
-                    vec![&env, gov_addr.into_val(&env), (*floor_bps).into_val(&env)];
-                Self::internal_invoke_registry(&env, proposal_id, "set_reputation_floor", args)?;
-            }
-            GovernableAction::PauseRegistry => {
-                let args: soroban_sdk::Vec<Val> = vec![&env, gov_addr.into_val(&env)];
-                Self::internal_invoke_registry(&env, proposal_id, "pause", args)?;
-            }
-            GovernableAction::UnpauseRegistry => {
-                let args: soroban_sdk::Vec<Val> = vec![&env, gov_addr.into_val(&env)];
-                Self::internal_invoke_registry(&env, proposal_id, "unpause", args)?;
+                    vec![&env, gov_addr.into_val(&env), new_wasm_hash.into_val(&env)];
+                Self::internal_invoke_target(
+                    &env,
+                    proposal_id,
+                    &DataKey::Treasury,
+                    "upgrade",
+                    args,
+                    GovernanceError::TreasuryCallFailed,
+                )?;
             }
             _ => {}
         }
@@ -831,34 +833,34 @@ impl GovernanceContract {
 }
 
 impl GovernanceContract {
-    fn internal_invoke_registry(
+    fn internal_invoke_target(
         env: &Env,
         proposal_id: u64,
+        target_key: &DataKey,
         fn_name: &str,
         args: soroban_sdk::Vec<Val>,
+        fail_err: GovernanceError,
     ) -> Result<(), GovernanceError> {
-        let registry: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Registry)
-            .ok_or(GovernanceError::NotInitialized)?;
+        let target: Address = match env.storage().instance().get(target_key) {
+            Some(addr) => addr,
+            None => {
+                emit_proposal_exec_failed(env, proposal_id, fail_err as u32);
+                return Err(fail_err);
+            }
+        };
         match env.try_invoke_contract::<(), soroban_sdk::Error>(
-            &registry,
+            &target,
             &Symbol::new(env, fn_name),
             args,
         ) {
             Ok(Ok(())) => Ok(()),
             Err(Ok(err)) => {
                 emit_proposal_exec_failed(env, proposal_id, err.get_code());
-                Err(GovernanceError::RegistryCallFailed)
+                Err(fail_err)
             }
             _ => {
-                emit_proposal_exec_failed(
-                    env,
-                    proposal_id,
-                    GovernanceError::RegistryCallFailed as u32,
-                );
-                Err(GovernanceError::RegistryCallFailed)
+                emit_proposal_exec_failed(env, proposal_id, fail_err as u32);
+                Err(fail_err)
             }
         }
     }

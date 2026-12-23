@@ -1286,10 +1286,10 @@ fn test_admin_migration_dual_auth_enforcement() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// KeeperRegistry cross-contract execution (issue #1041)
+// UpgradeRegistry / UpgradeTreasury execution (issue #1043)
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn execute_action(ctx: &TestContext, voter: &Address, action: GovernableAction) -> u64 {
+fn queue_and_advance(ctx: &TestContext, voter: &Address, action: GovernableAction) -> u64 {
     let proposal_id = ctx.client.create_proposal(&ctx.eligible_proposer, &action);
     ctx.client.vote(voter, &proposal_id, &VoteChoice::For);
     let prop = ctx.client.get_proposal(&proposal_id);
@@ -1298,85 +1298,19 @@ fn execute_action(ctx: &TestContext, voter: &Address, action: GovernableAction) 
         .set_sequence_number((prop.voting_end as u32) + 1);
     let eta = ctx.client.queue_proposal(&proposal_id);
     ctx.env.ledger().set_sequence_number(eta as u32);
-    ctx.client.execute_proposal(&proposal_id);
     proposal_id
 }
 
 #[test]
-fn test_execute_registry_parameter_and_pause_actions() {
+fn test_upgrade_registry_failure_returns_typed_error_and_stays_queued() {
     let ctx = setup();
     ctx.env.ledger().set_sequence_number(100);
-
-    let voter = Address::generate(&ctx.env);
-    ctx.token_client
-        .transfer(&ctx.early_keepers, &voter, &(5_000_000 * ONE_TOKEN));
-    let registry = keeper_registry::KeeperRegistryClient::new(&ctx.env, &ctx.registry_id);
-
-    // SetFeeBps
-    let p1 = execute_action(&ctx, &voter, GovernableAction::SetFeeBps(450));
-    assert_eq!(
-        ctx.client.get_proposal(&p1).status,
-        ProposalStatus::Executed
-    );
-    assert_eq!(registry.get_fee_bps(), 450);
-
-    // SetMinReward
-    let p2 = execute_action(&ctx, &voter, GovernableAction::SetMinReward(50_000));
-    assert_eq!(
-        ctx.client.get_proposal(&p2).status,
-        ProposalStatus::Executed
-    );
-    assert_eq!(registry.min_reward(), 50_000);
-
-    // SetReputationFloor
-    let p3 = execute_action(&ctx, &voter, GovernableAction::SetReputationFloor(6_000));
-    assert_eq!(
-        ctx.client.get_proposal(&p3).status,
-        ProposalStatus::Executed
-    );
-    assert_eq!(registry.reputation_floor(), 6_000);
-
-    // PauseRegistry
-    let p4 = execute_action(&ctx, &voter, GovernableAction::PauseRegistry);
-    assert_eq!(
-        ctx.client.get_proposal(&p4).status,
-        ProposalStatus::Executed
-    );
-    assert!(registry.is_paused());
-
-    // UnpauseRegistry
-    let p5 = execute_action(&ctx, &voter, GovernableAction::UnpauseRegistry);
-    assert_eq!(
-        ctx.client.get_proposal(&p5).status,
-        ProposalStatus::Executed
-    );
-    assert!(!registry.is_paused());
-}
-
-#[test]
-fn test_execute_registry_call_failure_leaves_proposal_queued() {
-    let ctx = setup();
-    ctx.env.ledger().set_sequence_number(100);
-
     let voter = Address::generate(&ctx.env);
     ctx.token_client
         .transfer(&ctx.early_keepers, &voter, &(5_000_000 * ONE_TOKEN));
 
-    // Transfer registry admin away from governance so the cross-contract call fails.
-    let new_admin = Address::generate(&ctx.env);
-    let registry = keeper_registry::KeeperRegistryClient::new(&ctx.env, &ctx.registry_id);
-    registry.transfer_admin(&ctx.client.address, &new_admin);
-
-    let proposal_id = ctx
-        .client
-        .create_proposal(&ctx.eligible_proposer, &GovernableAction::SetFeeBps(400));
-    ctx.client.vote(&voter, &proposal_id, &VoteChoice::For);
-    let prop = ctx.client.get_proposal(&proposal_id);
-    ctx.env
-        .ledger()
-        .set_sequence_number((prop.voting_end as u32) + 1);
-    let eta = ctx.client.queue_proposal(&proposal_id);
-    ctx.env.ledger().set_sequence_number(eta as u32);
+    let fake_hash = BytesN::from_array(&ctx.env, &[0x11; 32]);
+    let proposal_id = queue_and_advance(&ctx, &voter, GovernableAction::UpgradeRegistry(fake_hash));
 
     let res = ctx.client.try_execute_proposal(&proposal_id);
     assert_eq!(res, Err(Ok(GovernanceError::RegistryCallFailed)));
@@ -1384,5 +1318,23 @@ fn test_execute_registry_call_failure_leaves_proposal_queued() {
         ctx.client.get_proposal(&proposal_id).status,
         ProposalStatus::Queued
     );
-    assert_eq!(registry.get_fee_bps(), 300);
+}
+
+#[test]
+fn test_upgrade_treasury_without_configured_address_returns_treasury_call_failed() {
+    let ctx = setup();
+    ctx.env.ledger().set_sequence_number(100);
+    let voter = Address::generate(&ctx.env);
+    ctx.token_client
+        .transfer(&ctx.early_keepers, &voter, &(5_000_000 * ONE_TOKEN));
+
+    let fake_hash = BytesN::from_array(&ctx.env, &[0x22; 32]);
+    let proposal_id = queue_and_advance(&ctx, &voter, GovernableAction::UpgradeTreasury(fake_hash));
+
+    let res = ctx.client.try_execute_proposal(&proposal_id);
+    assert_eq!(res, Err(Ok(GovernanceError::TreasuryCallFailed)));
+    assert_eq!(
+        ctx.client.get_proposal(&proposal_id).status,
+        ProposalStatus::Queued
+    );
 }
