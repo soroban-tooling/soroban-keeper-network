@@ -84,30 +84,26 @@ async fn main() -> Result<()> {
     // The filter is identical in both modes. Only the renderer changes, so
     // switching formats cannot change what is logged or at which level.
     let filter = EnvFilter::try_from_env("INDEXER_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
-    let registry = tracing_subscriber::registry().with(filter);
-    match config.log_format {
-        LogFormat::Human => registry.with(tracing_subscriber::fmt::layer()).init(),
-        LogFormat::Json => registry
-            .with(
-                tracing_subscriber::fmt::layer()
-                    .json()
-                    // Put `message` and all structured fields at the root:
-                    // log pipelines index one flat object per line.
-                    .flatten_event(true)
-                    .with_current_span(false)
-                    .with_span_list(false)
-                    .with_timer(tracing_subscriber::fmt::time::UtcTime::rfc_3339()),
-            )
-            .init(),
+    let fmt_layer = match config.log_format {
+        LogFormat::Human => tracing_subscriber::fmt::layer().boxed(),
+        LogFormat::Json => tracing_subscriber::fmt::layer()
+            .json()
+            // Put `message` and all structured fields at the root:
+            // log pipelines index one flat object per line.
+            .flatten_event(true)
+            .with_current_span(false)
+            .with_span_list(false)
+            .with_timer(tracing_subscriber::fmt::time::UtcTime::rfc_3339())
+            .boxed(),
     }
+    .with_filter(filter.clone());
 
-    let filter = EnvFilter::try_from_env("INDEXER_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
-    let fmt_layer = tracing_subscriber::fmt::layer().with_filter(filter.clone());
     let (otel_layer, tracer_provider) = build_otel_layer(config.otlp_endpoint.as_deref())
         .context("configuring OTLP trace export")?;
     // `Option<L>` is itself a `Layer`, so the disabled path installs exactly
     // one formatting layer and creates no exporter or batch worker.
     let otel_layer = otel_layer.map(|layer| layer.with_filter(filter));
+    // One global subscriber: a second `.init()` would panic at startup.
     tracing_subscriber::registry()
         .with(fmt_layer)
         .with(otel_layer)
