@@ -570,7 +570,8 @@ impl GovernanceContract {
             return Err(GovernanceError::TimelockNotElapsed);
         }
 
-        // Apply parameter mutations if meta-governance action
+        // Dispatch meta-governance and KeeperRegistry actions
+        let gov_addr = env.current_contract_address();
         match &proposal.action {
             GovernableAction::SetVotingPeriod(period) => {
                 env.storage().instance().set(&DataKey::VotingPeriod, period);
@@ -585,6 +586,29 @@ impl GovernanceContract {
                 env.storage()
                     .instance()
                     .set(&DataKey::ProposalThreshold, thresh);
+            }
+            GovernableAction::SetFeeBps(bps) => {
+                let args: soroban_sdk::Vec<Val> =
+                    vec![&env, gov_addr.into_val(&env), (*bps).into_val(&env)];
+                Self::internal_invoke_registry(&env, proposal_id, "set_fee_bps", args)?;
+            }
+            GovernableAction::SetMinReward(min_reward) => {
+                let args: soroban_sdk::Vec<Val> =
+                    vec![&env, gov_addr.into_val(&env), (*min_reward).into_val(&env)];
+                Self::internal_invoke_registry(&env, proposal_id, "set_min_reward", args)?;
+            }
+            GovernableAction::SetReputationFloor(floor_bps) => {
+                let args: soroban_sdk::Vec<Val> =
+                    vec![&env, gov_addr.into_val(&env), (*floor_bps).into_val(&env)];
+                Self::internal_invoke_registry(&env, proposal_id, "set_reputation_floor", args)?;
+            }
+            GovernableAction::PauseRegistry => {
+                let args: soroban_sdk::Vec<Val> = vec![&env, gov_addr.into_val(&env)];
+                Self::internal_invoke_registry(&env, proposal_id, "pause", args)?;
+            }
+            GovernableAction::UnpauseRegistry => {
+                let args: soroban_sdk::Vec<Val> = vec![&env, gov_addr.into_val(&env)];
+                Self::internal_invoke_registry(&env, proposal_id, "unpause", args)?;
             }
             _ => {}
         }
@@ -807,6 +831,38 @@ impl GovernanceContract {
 }
 
 impl GovernanceContract {
+    fn internal_invoke_registry(
+        env: &Env,
+        proposal_id: u64,
+        fn_name: &str,
+        args: soroban_sdk::Vec<Val>,
+    ) -> Result<(), GovernanceError> {
+        let registry: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Registry)
+            .ok_or(GovernanceError::NotInitialized)?;
+        match env.try_invoke_contract::<(), soroban_sdk::Error>(
+            &registry,
+            &Symbol::new(env, fn_name),
+            args,
+        ) {
+            Ok(Ok(())) => Ok(()),
+            Err(Ok(err)) => {
+                emit_proposal_exec_failed(env, proposal_id, err.get_code());
+                Err(GovernanceError::RegistryCallFailed)
+            }
+            _ => {
+                emit_proposal_exec_failed(
+                    env,
+                    proposal_id,
+                    GovernanceError::RegistryCallFailed as u32,
+                );
+                Err(GovernanceError::RegistryCallFailed)
+            }
+        }
+    }
+
     fn internal_get_voting_power(env: &Env, account: &Address) -> Result<i128, GovernanceError> {
         let token_addr: Address = env
             .storage()
