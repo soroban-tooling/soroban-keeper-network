@@ -5,13 +5,21 @@
 //! This ensures off-chain indexers and observer bots can subscribe to and reconstruct
 //! full proposal lifecycles purely from the event stream.
 
-use soroban_sdk::{symbol_short, Address, Env, Symbol};
+use soroban_sdk::{symbol_short, Address, Env};
+
+/// Emitted when the governance contract is initialized.
+pub fn emit_initialized(e: &Env, admin: &Address, kprs_token: &Address, registry: &Address) {
+    e.events().publish(
+        (symbol_short!("init"), symbol_short!("gov")),
+        (admin.clone(), kprs_token.clone(), registry.clone()),
+    );
+}
 
 /// Emitted when a new proposal is submitted.
-pub fn emit_proposal_created(e: &Env, proposal_id: u64, proposer: &Address, eta: u64) {
+pub fn emit_proposal_created(e: &Env, proposal_id: u64, proposer: &Address, voting_end: u64) {
     e.events().publish(
         (symbol_short!("proposed"), symbol_short!("gov")),
-        (proposal_id, proposer.clone(), eta),
+        (proposal_id, proposer.clone(), voting_end),
     );
 }
 
@@ -101,11 +109,19 @@ pub fn emit_admin_migrated(
     registry: &Address,
 ) {
     e.events().publish(
+        (symbol_short!("migrated"), symbol_short!("gov")),
         (
-            Symbol::new(e, "admin_migrated"),
             current_admin.clone(),
             governance_addr.clone(),
+            registry.clone(),
         ),
-        registry.clone(),
+    );
+}
+
+/// Emitted when the appeal reserve is funded with reward tokens.
+pub fn emit_appeal_reserve_funded(e: &Env, funder: &Address, amount: i128) {
+    e.events().publish(
+        (symbol_short!("funded"), symbol_short!("gov")),
+        (funder.clone(), amount),
     );
 }

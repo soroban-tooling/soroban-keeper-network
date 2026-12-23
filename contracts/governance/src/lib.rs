@@ -1,8 +1,9 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contractclient, contracterror, contractimpl, contracttype, vec, Address, BytesN, Env,
-    IntoVal, Symbol, Val,
+    auth::{ContractContext, InvokerContractAuthEntry, SubContractInvocation},
+    contract, contracterror, contractimpl, contracttype, vec, Address, BytesN, Env, IntoVal,
+    Symbol, Val,
 };
 
 pub mod events;
@@ -48,7 +49,7 @@ pub enum GovernanceError {
     Unauthorized = 15,
     ArithmeticOverflow = 16,
     InsufficientVotingPower = 17,
-    ProposalNotCancellable = 18,
+    InsufficientAppealReserve = 18,
 }
 
 #[contracttype]
@@ -100,6 +101,12 @@ pub enum GovernableAction {
     SetQuorumBps(u32),
     SetProposalThreshold(i128),
 
+    // ── Slash Appeals ──
+    /// Resolve a raised slash appeal on the registry. When upheld, the
+    /// registry pulls the refund from this contract (its admin), so the
+    /// appeal reserve held here must cover the slashed amount.
+    ResolveSlashAppeal(u64, bool),
+
     // ── Contract Upgrades ──
     UpgradeRegistry(BytesN<32>),
     UpgradeTreasury(BytesN<32>),
@@ -150,6 +157,18 @@ pub enum DataKey {
     VoterPower(u64, Address),
 }
 
+/// Mirror of the registry's `SlashRecord` for decoding `get_slash`
+/// without a crate dependency on keeper-registry.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SlashRecordView {
+    pub keeper: Address,
+    pub amount: i128,
+    pub reason: Symbol,
+    pub ledger: u32,
+    pub appealed: bool,
+}
+
 #[contract]
 pub struct GovernanceContract;
 
@@ -195,10 +214,7 @@ impl GovernanceContract {
             .instance()
             .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_BUMP_LEDGERS);
 
-        env.events().publish(
-            (Symbol::new(&env, "governance_initialized"), admin),
-            (kprs_token, registry),
-        );
+        events::emit_initialized(&env, &admin, &kprs_token, &registry);
 
         Ok(())
     }
@@ -279,10 +295,7 @@ impl GovernanceContract {
             PERSISTENT_BUMP_LEDGERS,
         );
 
-        env.events().publish(
-            (Symbol::new(&env, "proposal_created"), proposal_id, proposer),
-            voting_end,
-        );
+        events::emit_proposal_created(&env, proposal_id, &proposer, voting_end as u64);
 
         Ok(proposal_id)
     }
@@ -372,10 +385,7 @@ impl GovernanceContract {
             PERSISTENT_BUMP_LEDGERS,
         );
 
-        env.events().publish(
-            (Symbol::new(&env, "vote_cast"), proposal_id, voter),
-            (choice as u32, weight),
-        );
+        events::emit_vote_cast(&env, proposal_id, &voter, choice as u32, weight);
 
         Ok(())
     }
@@ -451,25 +461,34 @@ impl GovernanceContract {
             .checked_add(proposal.votes_against)
             .and_then(|sum| sum.checked_add(proposal.votes_abstain))
             .ok_or(GovernanceError::ArithmeticOverflow)?;
-        let quorum = Self::quorum_threshold(env.clone());
+        let quorum = Self::quorum_threshold(env.clone())?;
 
         if total_votes < quorum {
             proposal.status = ProposalStatus::Defeated;
-            env.events().publish(
-                (Symbol::new(&env, "proposal_defeated"), proposal_id),
-                (total_votes, quorum),
+            events::emit_proposal_defeated(
+                &env,
+                proposal_id,
+                proposal.votes_for,
+                proposal.votes_against,
+                proposal.votes_abstain,
             );
         } else if proposal.votes_for <= proposal.votes_against {
             proposal.status = ProposalStatus::Defeated;
-            env.events().publish(
-                (Symbol::new(&env, "proposal_defeated"), proposal_id),
-                (proposal.votes_for, proposal.votes_against),
+            events::emit_proposal_defeated(
+                &env,
+                proposal_id,
+                proposal.votes_for,
+                proposal.votes_against,
+                proposal.votes_abstain,
             );
         } else {
             proposal.status = ProposalStatus::Passed;
-            env.events().publish(
-                (Symbol::new(&env, "proposal_passed"), proposal_id),
-                (proposal.votes_for, proposal.votes_against),
+            events::emit_proposal_passed(
+                &env,
+                proposal_id,
+                proposal.votes_for,
+                proposal.votes_against,
+                proposal.votes_abstain,
             );
         }
 
@@ -543,8 +562,7 @@ impl GovernanceContract {
             PERSISTENT_BUMP_LEDGERS,
         );
 
-        env.events()
-            .publish((Symbol::new(&env, "proposal_queued"), proposal_id), eta);
+        events::emit_proposal_queued(&env, proposal_id, eta);
 
         Ok(eta)
     }
@@ -591,81 +609,8 @@ impl GovernanceContract {
                     .instance()
                     .set(&DataKey::ProposalThreshold, thresh);
             }
-            GovernableAction::Slash(keeper, amount, reason, treasury) => {
-                let args: soroban_sdk::Vec<Val> = vec![
-                    &env,
-                    gov_addr.into_val(&env),
-                    keeper.into_val(&env),
-                    (*amount).into_val(&env),
-                    reason.into_val(&env),
-                    treasury.into_val(&env),
-                ];
-                let registry: Address = env
-                    .storage()
-                    .instance()
-                    .get(&DataKey::Registry)
-                    .ok_or(GovernanceError::NotInitialized)?;
-                match env.try_invoke_contract::<u64, soroban_sdk::Error>(
-                    &registry,
-                    &Symbol::new(&env, "slash"),
-                    args,
-                ) {
-                    Ok(Ok(_slash_id)) => {}
-                    Err(Ok(err)) => {
-                        emit_proposal_exec_failed(&env, proposal_id, err.get_code());
-                        return Err(GovernanceError::RegistryCallFailed);
-                    }
-                    _ => {
-                        emit_proposal_exec_failed(
-                            &env,
-                            proposal_id,
-                            GovernanceError::RegistryCallFailed as u32,
-                        );
-                        return Err(GovernanceError::RegistryCallFailed);
-                    }
-                }
-            }
-            GovernableAction::ResolveSlashAppeal(slash_id, uphold_appeal) => {
-                let args: soroban_sdk::Vec<Val> = vec![
-                    &env,
-                    gov_addr.into_val(&env),
-                    (*slash_id).into_val(&env),
-                    (*uphold_appeal).into_val(&env),
-                ];
-                Self::internal_invoke_registry(&env, proposal_id, "resolve_slash_appeal", args)?;
-            }
-            GovernableAction::ResolveExecutionDispute(task_id, uphold_dispute) => {
-                let args: soroban_sdk::Vec<Val> = vec![
-                    &env,
-                    gov_addr.into_val(&env),
-                    (*task_id).into_val(&env),
-                    (*uphold_dispute).into_val(&env),
-                ];
-                Self::internal_invoke_registry(
-                    &env,
-                    proposal_id,
-                    "resolve_execution_dispute",
-                    args,
-                )?;
-            }
-            GovernableAction::SetMinStake(min_stake) => {
-                let args: soroban_sdk::Vec<Val> =
-                    vec![&env, gov_addr.into_val(&env), (*min_stake).into_val(&env)];
-                Self::internal_invoke_registry(&env, proposal_id, "set_min_stake", args)?;
-            }
-            GovernableAction::SetDisputeWindow(ledgers) => {
-                let args: soroban_sdk::Vec<Val> =
-                    vec![&env, gov_addr.into_val(&env), (*ledgers).into_val(&env)];
-                Self::internal_invoke_registry(&env, proposal_id, "set_dispute_window", args)?;
-            }
-            GovernableAction::SweepFees(treasury, amount) => {
-                let args: soroban_sdk::Vec<Val> = vec![
-                    &env,
-                    gov_addr.into_val(&env),
-                    treasury.into_val(&env),
-                    (*amount).into_val(&env),
-                ];
-                Self::internal_invoke_registry(&env, proposal_id, "sweep_fees", args)?;
+            GovernableAction::ResolveSlashAppeal(slash_id, uphold) => {
+                Self::internal_resolve_slash_appeal(&env, *slash_id, *uphold)?;
             }
             _ => {}
         }
@@ -684,8 +629,7 @@ impl GovernanceContract {
             PERSISTENT_BUMP_LEDGERS,
         );
 
-        env.events()
-            .publish((Symbol::new(&env, "proposal_executed"), proposal_id), ());
+        events::emit_proposal_executed(&env, proposal_id);
 
         Ok(())
     }
@@ -789,7 +733,7 @@ impl GovernanceContract {
             .checked_add(proposal.votes_against)
             .and_then(|sum| sum.checked_add(proposal.votes_abstain))
             .ok_or(GovernanceError::ArithmeticOverflow)?;
-        let quorum = Self::quorum_threshold(env);
+        let quorum = Self::quorum_threshold(env)?;
         Ok(total_votes >= quorum)
     }
 
@@ -817,7 +761,7 @@ impl GovernanceContract {
             .checked_add(proposal.votes_against)
             .and_then(|sum| sum.checked_add(proposal.votes_abstain))
             .ok_or(GovernanceError::ArithmeticOverflow)?;
-        let quorum = Self::quorum_threshold(env);
+        let quorum = Self::quorum_threshold(env)?;
         if total_votes < quorum || proposal.votes_for <= proposal.votes_against {
             Ok(ProposalStatus::Defeated)
         } else {
@@ -825,19 +769,21 @@ impl GovernanceContract {
         }
     }
 
-    /// Returns the total token supply of KPRS.
+    /// Returns the total token supply of KPRS (0 before initialize).
     pub fn total_token_supply(env: Env) -> i128 {
         env.storage()
             .instance()
             .get(&DataKey::TotalSupply)
-            .unwrap_or(100_000_000 * ONE_TOKEN)
+            .unwrap_or(0)
     }
 
     /// Returns the minimum number of voting tokens required for quorum.
-    pub fn quorum_threshold(env: Env) -> i128 {
+    /// Checked multiplication: an overflowing supply/bps combination
+    /// returns `ArithmeticOverflow` instead of trapping.
+    pub fn quorum_threshold(env: Env) -> Result<i128, GovernanceError> {
         let total_supply = Self::total_token_supply(env.clone());
-        let bps = Self::quorum_bps(env) as i128;
-        (total_supply * bps) / 10_000
+        let bps = Self::quorum_bps(env);
+        Self::quorum_from(total_supply, bps)
     }
 
     /// Read an account's KPRS token balance for governance checks.
@@ -893,19 +839,61 @@ impl GovernanceContract {
             .unwrap_or(DEFAULT_QUORUM_BPS)
     }
 
-    /// Returns the governance admin address.
-    pub fn admin(env: Env) -> Address {
-        env.storage().instance().get(&DataKey::Admin).unwrap()
+    /// Returns the governance admin address, or `None` before initialize.
+    pub fn admin(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Admin)
     }
 
-    /// Returns the KPRS token contract address.
-    pub fn kprs_token(env: Env) -> Address {
-        env.storage().instance().get(&DataKey::KprsToken).unwrap()
+    /// Returns the KPRS token contract address, or `None` before initialize.
+    pub fn kprs_token(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::KprsToken)
     }
 
-    /// Returns the registry contract address.
-    pub fn registry(env: Env) -> Address {
-        env.storage().instance().get(&DataKey::Registry).unwrap()
+    /// Returns the registry contract address, or `None` before initialize.
+    pub fn registry(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Registry)
+    }
+
+    /// Returns the treasury contract address, or `None` if unset.
+    pub fn treasury(env: Env) -> Option<Address> {
+        env.storage().instance().get(&DataKey::Treasury)
+    }
+
+    /// Funds the appeal reserve: transfers `amount` of the registry reward
+    /// token from `funder` into this contract. When governance is the
+    /// registry admin, an upheld slash appeal pulls its refund from this
+    /// contract's balance, so the reserve must be funded before a
+    /// `ResolveSlashAppeal(_, true)` proposal executes. A rejected appeal
+    /// needs no reserve at all.
+    pub fn fund_appeal_reserve(
+        env: Env,
+        funder: Address,
+        amount: i128,
+    ) -> Result<(), GovernanceError> {
+        funder.require_auth();
+        if !env.storage().instance().has(&DataKey::Initialized) {
+            return Err(GovernanceError::NotInitialized);
+        }
+        if amount <= 0 {
+            return Err(GovernanceError::InvalidParameterValue);
+        }
+        let token = Self::internal_reward_token(&env)?;
+        token.transfer(&funder, &env.current_contract_address(), &amount);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_BUMP_LEDGERS);
+        events::emit_appeal_reserve_funded(&env, &funder, amount);
+        Ok(())
+    }
+
+    /// Current appeal reserve: this contract's balance of the registry
+    /// reward token (0 before initialization or if the registry has no
+    /// reward token configured).
+    pub fn appeal_reserve_balance(env: Env) -> i128 {
+        match Self::internal_reward_token(&env) {
+            Ok(token) => token.balance(&env.current_contract_address()),
+            Err(_) => 0,
+        }
     }
 
     /// Accepts admin control of `registry` from `current_admin` via a one-time
@@ -934,6 +922,12 @@ impl GovernanceContract {
                 env.storage()
                     .instance()
                     .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_BUMP_LEDGERS);
+                events::emit_admin_migrated(
+                    &env,
+                    &current_admin,
+                    &env.current_contract_address(),
+                    &registry,
+                );
                 Ok(())
             }
             _ => Err(GovernanceError::RegistryCallFailed),
@@ -947,36 +941,11 @@ impl GovernanceContract {
 }
 
 impl GovernanceContract {
-    fn internal_invoke_registry(
-        env: &Env,
-        proposal_id: u64,
-        fn_name: &str,
-        args: soroban_sdk::Vec<Val>,
-    ) -> Result<(), GovernanceError> {
-        let registry: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Registry)
-            .ok_or(GovernanceError::NotInitialized)?;
-        match env.try_invoke_contract::<(), soroban_sdk::Error>(
-            &registry,
-            &Symbol::new(env, fn_name),
-            args,
-        ) {
-            Ok(Ok(())) => Ok(()),
-            Err(Ok(err)) => {
-                emit_proposal_exec_failed(env, proposal_id, err.get_code());
-                Err(GovernanceError::RegistryCallFailed)
-            }
-            _ => {
-                emit_proposal_exec_failed(
-                    env,
-                    proposal_id,
-                    GovernanceError::RegistryCallFailed as u32,
-                );
-                Err(GovernanceError::RegistryCallFailed)
-            }
-        }
+    fn quorum_from(total_supply: i128, bps: u32) -> Result<i128, GovernanceError> {
+        total_supply
+            .checked_mul(bps as i128)
+            .map(|prod| prod / 10_000)
+            .ok_or(GovernanceError::ArithmeticOverflow)
     }
 
     fn internal_get_voting_power(env: &Env, account: &Address) -> Result<i128, GovernanceError> {
@@ -1003,6 +972,94 @@ impl GovernanceContract {
 
         let token_client = GovernanceTokenClient::new(env, &token_addr);
         Ok(token_client.balance_at(account, &ledger))
+    }
+
+    /// The registry's reward token client, read from the registry view so
+    /// the reserve always tracks the token refunds are paid in.
+    fn internal_reward_token(env: &Env) -> Result<soroban_sdk::token::Client<'_>, GovernanceError> {
+        let registry: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Registry)
+            .ok_or(GovernanceError::NotInitialized)?;
+        let token_addr = match env.try_invoke_contract::<Option<Address>, soroban_sdk::Error>(
+            &registry,
+            &Symbol::new(env, "reward_token_address"),
+            vec![env],
+        ) {
+            Ok(Ok(Some(addr))) => addr,
+            _ => return Err(GovernanceError::RegistryCallFailed),
+        };
+        Ok(soroban_sdk::token::Client::new(env, &token_addr))
+    }
+
+    /// Executes a `ResolveSlashAppeal` action against the registry, which
+    /// requires this contract to be the registry admin. Upholding pulls the
+    /// refund from this contract's reserve balance; if the reserve cannot
+    /// cover it the registry call fails, the proposal stays Queued, and
+    /// execution can be retried after `fund_appeal_reserve`. Rejecting an
+    /// appeal moves no tokens and needs no reserve.
+    fn internal_resolve_slash_appeal(
+        env: &Env,
+        slash_id: u64,
+        uphold: bool,
+    ) -> Result<(), GovernanceError> {
+        let registry: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Registry)
+            .ok_or(GovernanceError::NotInitialized)?;
+        if uphold {
+            // Pre-check the reserve so an underfunded execution fails with a
+            // typed error and leaves the proposal Queued for a retry after
+            // funding, instead of trapping inside the registry refund.
+            let record = match env
+                .try_invoke_contract::<Option<SlashRecordView>, soroban_sdk::Error>(
+                    &registry,
+                    &Symbol::new(env, "get_slash"),
+                    vec![env, slash_id.into_val(env)],
+                ) {
+                Ok(Ok(Some(record))) if record.appealed => record,
+                _ => return Err(GovernanceError::RegistryCallFailed),
+            };
+            if Self::appeal_reserve_balance(env.clone()) < record.amount {
+                return Err(GovernanceError::InsufficientAppealReserve);
+            }
+            // The registry (direct call, implicitly authorized) pulls the
+            // refund out of this contract via the reward token; authorize
+            // that exact deeper transfer on this contract's behalf.
+            let token = Self::internal_reward_token(env)?;
+            env.authorize_as_current_contract(vec![
+                env,
+                InvokerContractAuthEntry::Contract(SubContractInvocation {
+                    context: ContractContext {
+                        contract: token.address.clone(),
+                        fn_name: Symbol::new(env, "transfer"),
+                        args: vec![
+                            env,
+                            env.current_contract_address().into_val(env),
+                            registry.clone().into_val(env),
+                            record.amount.into_val(env),
+                        ],
+                    },
+                    sub_invocations: vec![env],
+                }),
+            ]);
+        }
+        let args: soroban_sdk::Vec<Val> = vec![
+            env,
+            env.current_contract_address().into_val(env),
+            slash_id.into_val(env),
+            uphold.into_val(env),
+        ];
+        match env.try_invoke_contract::<(), soroban_sdk::Error>(
+            &registry,
+            &Symbol::new(env, "resolve_slash_appeal"),
+            args,
+        ) {
+            Ok(Ok(())) => Ok(()),
+            _ => Err(GovernanceError::RegistryCallFailed),
+        }
     }
 
     fn internal_validate_action(action: &GovernableAction) -> Result<(), GovernanceError> {
@@ -1078,6 +1135,7 @@ impl GovernanceContract {
             | GovernableAction::RemoveTreasuryRecipient(_)
             | GovernableAction::PauseTreasury
             | GovernableAction::UnpauseTreasury
+            | GovernableAction::ResolveSlashAppeal(_, _)
             | GovernableAction::UpgradeRegistry(_)
             | GovernableAction::UpgradeTreasury(_) => {}
         }

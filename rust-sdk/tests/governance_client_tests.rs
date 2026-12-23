@@ -91,9 +91,9 @@ fn test_governance_client_full_proposal_lifecycle_and_views() {
 
     // 2. Verify all views
     assert_eq!(s.client.version(), 1);
-    assert_eq!(s.client.admin().unwrap(), s.admin);
-    assert_eq!(s.client.kprs_token().unwrap(), s.token_id);
-    assert_eq!(s.client.registry().unwrap(), s.registry_id);
+    assert_eq!(s.client.admin().unwrap(), Some(s.admin.clone()));
+    assert_eq!(s.client.kprs_token().unwrap(), Some(s.token_id.clone()));
+    assert_eq!(s.client.registry().unwrap(), Some(s.registry_id.clone()));
 
     // 3. Voting power view reflects KPRS token balance
     let voter = Address::generate(&env);

@@ -130,7 +130,7 @@ impl<'a, S: TransactionSigner> GovernanceClient<'a, S> {
     }
 
     /// Returns the contract admin address.
-    pub fn admin(&self) -> Result<Address, ClientError> {
+    pub fn admin(&self) -> Result<Option<Address>, ClientError> {
         self.raw()
             .try_admin()
             .map_err(governance_view_error)?
@@ -138,7 +138,7 @@ impl<'a, S: TransactionSigner> GovernanceClient<'a, S> {
     }
 
     /// Returns the configured KPRS governance token address.
-    pub fn kprs_token(&self) -> Result<Address, ClientError> {
+    pub fn kprs_token(&self) -> Result<Option<Address>, ClientError> {
         self.raw()
             .try_kprs_token()
             .map_err(governance_view_error)?
@@ -146,7 +146,7 @@ impl<'a, S: TransactionSigner> GovernanceClient<'a, S> {
     }
 
     /// Returns the configured KeeperRegistry address.
-    pub fn registry(&self) -> Result<Address, ClientError> {
+    pub fn registry(&self) -> Result<Option<Address>, ClientError> {
         self.raw()
             .try_registry()
             .map_err(governance_view_error)?
