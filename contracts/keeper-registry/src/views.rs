@@ -77,11 +77,14 @@ impl KeeperRegistry {
     pub fn reward_token_address(e: Env) -> Option<Address> {
         e.storage().instance().get(&DataKey::RewardToken)
     }
-    /// True if the task can be claimed right now: it exists, its deadline has
-    /// not passed, and it is either Pending or a Claimed task whose lock window
-    /// has elapsed. Lets keeper bots pre-filter candidates without simulating a
-    /// full claim_task call.
+    /// True if the task can be claimed right now: the registry is not paused,
+    /// the task exists, its deadline has not passed, and it is either Pending
+    /// or a Claimed task whose lock window has elapsed. Lets keeper bots
+    /// pre-filter candidates without simulating a full claim_task call.
     pub fn is_claimable(e: Env, task_id: u64) -> bool {
+        if require_not_paused(&e).is_err() {
+            return false;
+        }
         match load_task(&e, task_id) {
             Ok(task) => {
                 if e.ledger().timestamp() >= task.deadline {
