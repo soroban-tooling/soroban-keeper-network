@@ -10,7 +10,7 @@ keywords = ["soroban", "stellar", "governance", "kprs", "token"]
 categories = ["cryptography::cryptocurrencies"]
 
 [lib]
-crate-type = ["rlib"]
+crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
