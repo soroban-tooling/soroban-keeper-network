@@ -16,7 +16,7 @@ fn test_treasury_scaffold_deploy_and_version_convention() {
 
     // 2. Exposes a version view following the registry's own VERSION convention (u32, VERSION = 1)
     assert_eq!(client.version(), VERSION);
-    assert_eq!(client.version(), 1);
+    assert_eq!(client.version(), 2);
 
     // 3. Uninitialized state is clean and side-effect-free
     assert_eq!(client.admin(), None);

@@ -109,9 +109,7 @@ impl Treasury {
         // no dead persistent entry remains. Balance and lifetime-received
         // totals are left untouched: a removed recipient can still `withdraw`
         // whatever it already earned.
-        e.storage()
-            .persistent()
-            .remove(&DataKey::RecipientShares(recipient.clone()));
+        set_recipient_shares(&e, &recipient, 0);
         validate_recipient_set(&e, &list)?;
 
         emit_recipient_removed(&e, &recipient);

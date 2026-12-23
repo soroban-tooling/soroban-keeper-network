@@ -373,3 +373,31 @@ pub fn assert_task_ids_monotonic(seen_ids_in_registration_order: &[u64]) -> Resu
 
     Ok(())
 }
+
+/// Aggregate invariant check for stateful property sequences: I-1 solvency
+/// (bonded stake, unbonding requests, pending dispute credits, keeper
+/// balances, accrued fees, open escrow) plus non-negativity of every
+/// keeper-denominated balance the solvency equation sums.
+pub fn assert_all(
+    env: &Env,
+    registry: &KeeperRegistryClient,
+    known_task_ids: &[u64],
+    known_keepers: &[Address],
+    token_balance: i128,
+) -> Result<(), String> {
+    assert_solvent(env, registry, known_task_ids, known_keepers, token_balance)?;
+    for keeper in known_keepers {
+        if registry.keeper_balance(keeper) < 0
+            || registry.keeper_stake(keeper) < 0
+            || registry
+                .pending_unbond(keeper)
+                .map_or(false, |request| request.amount < 0)
+        {
+            return Err(format!("negative keeper balance/stake for {keeper:?}"));
+        }
+    }
+    if registry.fees_accrued() < 0 || token_balance < 0 {
+        return Err("negative fees_accrued or token balance".into());
+    }
+    Ok(())
+}

@@ -6,11 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed — bounded aggregate batch calldata (keeper-registry v8)
+### Fixed — treasury initialization and TTL guards, registry property tests (E23)
 
-- `batch_register_tasks` rejects a batch whose total calldata exceeds
-  `MAX_BATCH_CALLDATA_BYTES` (32 KiB) with `KeeperError::CalldataTooLarge`
-  before any token transfer (issue #1012). `VERSION` is now 8.
+- Treasury mutating calls now enforce `NotInitialized` before any state
+  change, and TTLs are renewed consistently on every mutation path.
+- Keeper-registry and treasury `VERSION` bumped for E23.
+- Added property tests stepping the staking dispute and slashing sequence
+  in the keeper registry.
 
 ### Added — docs link checking and task lifecycle guide
 

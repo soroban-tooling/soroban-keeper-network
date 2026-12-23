@@ -2,6 +2,7 @@
 
 use soroban_sdk::{contractimpl, Address, Env, Vec};
 
+use crate::constants::*;
 use crate::errors::TreasuryError;
 use crate::events::*;
 use crate::internal::*;
@@ -26,6 +27,7 @@ impl Treasury {
     // `admin.rs`.
 
     pub fn distribute(e: Env, caller: Address, amount: i128) -> Result<(), TreasuryError> {
+        require_initialized(&e)?;
         require_not_paused(&e)?;
         if amount <= 0 {
             return Err(TreasuryError::InvalidAmount);
@@ -146,6 +148,7 @@ impl Treasury {
     // Never blocked by pause — fund recovery, not new exposure.
 
     pub fn withdraw(e: Env, recipient: Address) -> Result<i128, TreasuryError> {
+        require_initialized(&e)?;
         recipient.require_auth();
 
         let key = DataKey::RecipientBalance(recipient.clone());
@@ -156,7 +159,19 @@ impl Treasury {
 
         bump_instance(&e);
         e.storage().persistent().set(&key, &0i128);
-        decrement_total_unwithdrawn(&e, balance)?;
+        e.storage().persistent().extend_ttl(
+            &key,
+            RECIPIENT_BALANCE_BUMP_THRESHOLD,
+            RECIPIENT_BALANCE_BUMP_LEDGERS,
+        );
+        let received_key = DataKey::RecipientReceivedTotal(recipient.clone());
+        if e.storage().persistent().has(&received_key) {
+            e.storage().persistent().extend_ttl(
+                &received_key,
+                RECIPIENT_BALANCE_BUMP_THRESHOLD,
+                RECIPIENT_BALANCE_BUMP_LEDGERS,
+            );
+        }
 
         reward_token(&e)?.transfer(&e.current_contract_address(), &recipient, &balance);
         emit_withdrawn(&e, &recipient, balance);

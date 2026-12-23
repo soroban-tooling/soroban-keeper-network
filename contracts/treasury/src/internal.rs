@@ -17,6 +17,19 @@ pub(crate) fn bump_instance(e: &Env) {
         .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_BUMP_LEDGERS);
 }
 
+/// Fails with `NotInitialized` unless `initialize` has run. Checked at the
+/// top of every mutating entry point that does not already go through
+/// `require_admin`, before any persistent storage read or write.
+pub(crate) fn require_initialized(e: &Env) -> Result<(), TreasuryError> {
+    if e.storage().instance().has(&DataKey::Admin)
+        && e.storage().instance().has(&DataKey::RewardToken)
+    {
+        Ok(())
+    } else {
+        Err(TreasuryError::NotInitialized)
+    }
+}
+
 pub(crate) fn require_not_paused(e: &Env) -> Result<(), TreasuryError> {
     if e.storage()
         .instance()

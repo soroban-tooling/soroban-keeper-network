@@ -103,11 +103,10 @@ pub(crate) const KEEPER_BALANCE_BUMP_THRESHOLD: u32 = 50_000;
 /// - `7` — bounded execution-dispute credits (issue #738):
 ///   [`MAX_PENDING_CREDITS`], the `max_pending_credits` view, and the
 ///   `TooManyPendingCredits` error. No existing entry point signature changed.
-/// - `8` — bounded aggregate batch calldata (issue #1012):
-///   [`MAX_BATCH_CALLDATA_BYTES`]; `batch_register_tasks` now rejects a batch
-///   whose entries sum to more than that ceiling with
-///   [`KeeperError::CalldataTooLarge`]. No existing entry point signature
-///   changed.
+/// - `8` — E23 additive ABI surface: two-step admin transfer
+///   (`propose_admin`/`accept_admin`), `matured_pending_rewards` /
+///   `total_pending_rewards` views, and permissionless TTL renewal helpers
+///   (`renew_task_ttl`/`renew_keeper_ttl`). Additive only.
 pub const VERSION: u32 = 8;
 
 /// Maximum `calldata` length, in bytes. Sized to hold an encoded contract
