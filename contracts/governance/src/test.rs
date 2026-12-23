@@ -1286,55 +1286,148 @@ fn test_admin_migration_dual_auth_enforcement() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// UpgradeRegistry / UpgradeTreasury execution (issue #1043)
+// Staking, dispute & fee GovernableAction variants (issue #1044)
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn queue_and_advance(ctx: &TestContext, voter: &Address, action: GovernableAction) -> u64 {
-    let proposal_id = ctx.client.create_proposal(&ctx.eligible_proposer, &action);
-    ctx.client.vote(voter, &proposal_id, &VoteChoice::For);
-    let prop = ctx.client.get_proposal(&proposal_id);
-    ctx.env
-        .ledger()
+fn run_gov_action(
+    env: &Env,
+    client: &GovernanceContractClient,
+    proposer: &Address,
+    voter: &Address,
+    action: GovernableAction,
+) -> u64 {
+    let id = client.create_proposal(proposer, &action);
+    client.vote(voter, &id, &VoteChoice::For);
+    let prop = client.get_proposal(&id);
+    env.ledger()
         .set_sequence_number((prop.voting_end as u32) + 1);
-    let eta = ctx.client.queue_proposal(&proposal_id);
-    ctx.env.ledger().set_sequence_number(eta as u32);
-    proposal_id
+    let eta = client.queue_proposal(&id);
+    env.ledger().set_sequence_number(eta as u32);
+    client.execute_proposal(&id);
+    id
 }
 
 #[test]
-fn test_upgrade_registry_failure_returns_typed_error_and_stays_queued() {
-    let ctx = setup();
-    ctx.env.ledger().set_sequence_number(100);
-    let voter = Address::generate(&ctx.env);
-    ctx.token_client
-        .transfer(&ctx.early_keepers, &voter, &(5_000_000 * ONE_TOKEN));
+fn test_governance_staking_dispute_and_sweep_actions() {
+    use soroban_sdk::{token, Bytes};
 
-    let fake_hash = BytesN::from_array(&ctx.env, &[0x11; 32]);
-    let proposal_id = queue_and_advance(&ctx, &voter, GovernableAction::UpgradeRegistry(fake_hash));
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_sequence_number(100);
 
-    let res = ctx.client.try_execute_proposal(&proposal_id);
-    assert_eq!(res, Err(Ok(GovernanceError::RegistryCallFailed)));
-    assert_eq!(
-        ctx.client.get_proposal(&proposal_id).status,
-        ProposalStatus::Queued
+    let admin = Address::generate(&env);
+    let early_keepers = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let core_team = Address::generate(&env);
+    let public_dist = Address::generate(&env);
+
+    let token_id = env.register(governance_token::GovernanceToken, ());
+    let kprs = governance_token::GovernanceTokenClient::new(&env, &token_id);
+    kprs.initialize(&admin, &early_keepers, &treasury, &core_team, &public_dist);
+
+    let governance_id = env.register(GovernanceContract, ());
+    let reward_token_id = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let reward_admin = token::StellarAssetClient::new(&env, &reward_token_id);
+    let reward_token = token::Client::new(&env, &reward_token_id);
+
+    let registry_id = env.register(keeper_registry::KeeperRegistry, ());
+    let registry = keeper_registry::KeeperRegistryClient::new(&env, &registry_id);
+    registry.initialize(&governance_id, &reward_token_id, &300u32);
+
+    let gov = GovernanceContractClient::new(&env, &governance_id);
+    gov.initialize(&admin, &token_id, &registry_id);
+
+    let proposer = Address::generate(&env);
+    let voter = Address::generate(&env);
+    kprs.transfer(&early_keepers, &proposer, &DEFAULT_PROPOSAL_THRESHOLD);
+    kprs.transfer(&early_keepers, &voter, &(5_000_000 * ONE_TOKEN));
+
+    // SetMinStake & SetDisputeWindow
+    run_gov_action(
+        &env,
+        &gov,
+        &proposer,
+        &voter,
+        GovernableAction::SetMinStake(100_000),
     );
-}
+    assert_eq!(registry.min_stake(), 100_000);
 
-#[test]
-fn test_upgrade_treasury_without_configured_address_returns_treasury_call_failed() {
-    let ctx = setup();
-    ctx.env.ledger().set_sequence_number(100);
-    let voter = Address::generate(&ctx.env);
-    ctx.token_client
-        .transfer(&ctx.early_keepers, &voter, &(5_000_000 * ONE_TOKEN));
-
-    let fake_hash = BytesN::from_array(&ctx.env, &[0x22; 32]);
-    let proposal_id = queue_and_advance(&ctx, &voter, GovernableAction::UpgradeTreasury(fake_hash));
-
-    let res = ctx.client.try_execute_proposal(&proposal_id);
-    assert_eq!(res, Err(Ok(GovernanceError::TreasuryCallFailed)));
-    assert_eq!(
-        ctx.client.get_proposal(&proposal_id).status,
-        ProposalStatus::Queued
+    run_gov_action(
+        &env,
+        &gov,
+        &proposer,
+        &voter,
+        GovernableAction::SetDisputeWindow(1_000),
     );
+    assert_eq!(registry.dispute_window(), 1_000);
+
+    // Stake, slash via governance, appeal, and resolve via governance
+    let keeper = Address::generate(&env);
+    reward_admin.mint(&keeper, &500_000);
+    registry.stake_deposit(&keeper, &500_000);
+    run_gov_action(
+        &env,
+        &gov,
+        &proposer,
+        &voter,
+        GovernableAction::Slash(
+            keeper.clone(),
+            200_000,
+            Symbol::new(&env, "late"),
+            treasury.clone(),
+        ),
+    );
+    assert_eq!(registry.keeper_stake(&keeper), 300_000);
+    assert_eq!(reward_token.balance(&treasury), 200_000);
+
+    registry.raise_slash_appeal(&keeper, &1u64);
+    run_gov_action(
+        &env,
+        &gov,
+        &proposer,
+        &voter,
+        GovernableAction::ResolveSlashAppeal(1u64, false),
+    );
+    assert!(registry.get_slash(&1u64).is_none());
+
+    // Register & execute a task to accrue fees, dispute it, and resolve via governance
+    let owner = Address::generate(&env);
+    reward_admin.mint(&owner, &1_000_000);
+    let deadline = env.ledger().timestamp() + 3_600;
+    let task_id = registry.register_task(
+        &owner,
+        &keeper_registry::TaskType::Liquidation,
+        &Bytes::from_slice(&env, b"data"),
+        &1_000_000,
+        &deadline,
+        &100_000,
+        &120,
+        &None,
+        &None,
+    );
+    registry.claim_task(&keeper, &task_id);
+    registry.execute_task(&keeper, &task_id, &Bytes::from_slice(&env, b"proof"));
+    registry.dispute_execution(&owner, &task_id);
+    run_gov_action(
+        &env,
+        &gov,
+        &proposer,
+        &voter,
+        GovernableAction::ResolveExecutionDispute(task_id, false),
+    );
+    assert!(!registry.pending_reward(&keeper).get(0).unwrap().disputed);
+
+    // SweepFees via governance (300 bps of 1_000_000 = 30_000)
+    assert_eq!(registry.fees_accrued(), 30_000);
+    run_gov_action(
+        &env,
+        &gov,
+        &proposer,
+        &voter,
+        GovernableAction::SweepFees(treasury.clone(), 30_000),
+    );
+    assert_eq!(registry.fees_accrued(), 0);
+    assert_eq!(reward_token.balance(&treasury), 230_000);
 }

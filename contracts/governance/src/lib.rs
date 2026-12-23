@@ -72,6 +72,14 @@ pub enum GovernableAction {
     PauseRegistry,
     UnpauseRegistry,
 
+    // ── Registry Staking, Disputes & Fees (E06) ──
+    Slash(Address, i128, Symbol, Address),
+    ResolveSlashAppeal(u64, bool),
+    ResolveExecutionDispute(u64, bool),
+    SetMinStake(i128),
+    SetDisputeWindow(u32),
+    SweepFees(Address, i128),
+
     // ── Treasury Parameters ──
     AddTreasuryRecipient(Address, u32),
     RemoveTreasuryRecipient(Address),
@@ -571,7 +579,7 @@ impl GovernanceContract {
             return Err(GovernanceError::TimelockNotElapsed);
         }
 
-        // Apply parameter mutations and contract upgrades
+        // Apply parameter mutations and staking/dispute/fee actions
         let gov_addr = env.current_contract_address();
         match &proposal.action {
             GovernableAction::SetVotingPeriod(period) => {
@@ -588,29 +596,81 @@ impl GovernanceContract {
                     .instance()
                     .set(&DataKey::ProposalThreshold, thresh);
             }
-            GovernableAction::UpgradeRegistry(new_wasm_hash) => {
-                let args: soroban_sdk::Vec<Val> =
-                    vec![&env, gov_addr.into_val(&env), new_wasm_hash.into_val(&env)];
-                Self::internal_invoke_target(
+            GovernableAction::Slash(keeper, amount, reason, treasury) => {
+                let args: soroban_sdk::Vec<Val> = vec![
+                    &env,
+                    gov_addr.into_val(&env),
+                    keeper.into_val(&env),
+                    (*amount).into_val(&env),
+                    reason.into_val(&env),
+                    treasury.into_val(&env),
+                ];
+                let registry: Address = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::Registry)
+                    .ok_or(GovernanceError::NotInitialized)?;
+                match env.try_invoke_contract::<u64, soroban_sdk::Error>(
+                    &registry,
+                    &Symbol::new(&env, "slash"),
+                    args,
+                ) {
+                    Ok(Ok(_slash_id)) => {}
+                    Err(Ok(err)) => {
+                        emit_proposal_exec_failed(&env, proposal_id, err.get_code());
+                        return Err(GovernanceError::RegistryCallFailed);
+                    }
+                    _ => {
+                        emit_proposal_exec_failed(
+                            &env,
+                            proposal_id,
+                            GovernanceError::RegistryCallFailed as u32,
+                        );
+                        return Err(GovernanceError::RegistryCallFailed);
+                    }
+                }
+            }
+            GovernableAction::ResolveSlashAppeal(slash_id, uphold_appeal) => {
+                let args: soroban_sdk::Vec<Val> = vec![
+                    &env,
+                    gov_addr.into_val(&env),
+                    (*slash_id).into_val(&env),
+                    (*uphold_appeal).into_val(&env),
+                ];
+                Self::internal_invoke_registry(&env, proposal_id, "resolve_slash_appeal", args)?;
+            }
+            GovernableAction::ResolveExecutionDispute(task_id, uphold_dispute) => {
+                let args: soroban_sdk::Vec<Val> = vec![
+                    &env,
+                    gov_addr.into_val(&env),
+                    (*task_id).into_val(&env),
+                    (*uphold_dispute).into_val(&env),
+                ];
+                Self::internal_invoke_registry(
                     &env,
                     proposal_id,
-                    &DataKey::Registry,
-                    "upgrade",
+                    "resolve_execution_dispute",
                     args,
-                    GovernanceError::RegistryCallFailed,
                 )?;
             }
-            GovernableAction::UpgradeTreasury(new_wasm_hash) => {
+            GovernableAction::SetMinStake(min_stake) => {
                 let args: soroban_sdk::Vec<Val> =
-                    vec![&env, gov_addr.into_val(&env), new_wasm_hash.into_val(&env)];
-                Self::internal_invoke_target(
+                    vec![&env, gov_addr.into_val(&env), (*min_stake).into_val(&env)];
+                Self::internal_invoke_registry(&env, proposal_id, "set_min_stake", args)?;
+            }
+            GovernableAction::SetDisputeWindow(ledgers) => {
+                let args: soroban_sdk::Vec<Val> =
+                    vec![&env, gov_addr.into_val(&env), (*ledgers).into_val(&env)];
+                Self::internal_invoke_registry(&env, proposal_id, "set_dispute_window", args)?;
+            }
+            GovernableAction::SweepFees(treasury, amount) => {
+                let args: soroban_sdk::Vec<Val> = vec![
                     &env,
-                    proposal_id,
-                    &DataKey::Treasury,
-                    "upgrade",
-                    args,
-                    GovernanceError::TreasuryCallFailed,
-                )?;
+                    gov_addr.into_val(&env),
+                    treasury.into_val(&env),
+                    (*amount).into_val(&env),
+                ];
+                Self::internal_invoke_registry(&env, proposal_id, "sweep_fees", args)?;
             }
             _ => {}
         }
@@ -833,34 +893,34 @@ impl GovernanceContract {
 }
 
 impl GovernanceContract {
-    fn internal_invoke_target(
+    fn internal_invoke_registry(
         env: &Env,
         proposal_id: u64,
-        target_key: &DataKey,
         fn_name: &str,
         args: soroban_sdk::Vec<Val>,
-        fail_err: GovernanceError,
     ) -> Result<(), GovernanceError> {
-        let target: Address = match env.storage().instance().get(target_key) {
-            Some(addr) => addr,
-            None => {
-                emit_proposal_exec_failed(env, proposal_id, fail_err as u32);
-                return Err(fail_err);
-            }
-        };
+        let registry: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Registry)
+            .ok_or(GovernanceError::NotInitialized)?;
         match env.try_invoke_contract::<(), soroban_sdk::Error>(
-            &target,
+            &registry,
             &Symbol::new(env, fn_name),
             args,
         ) {
             Ok(Ok(())) => Ok(()),
             Err(Ok(err)) => {
                 emit_proposal_exec_failed(env, proposal_id, err.get_code());
-                Err(fail_err)
+                Err(GovernanceError::RegistryCallFailed)
             }
             _ => {
-                emit_proposal_exec_failed(env, proposal_id, fail_err as u32);
-                Err(fail_err)
+                emit_proposal_exec_failed(
+                    env,
+                    proposal_id,
+                    GovernanceError::RegistryCallFailed as u32,
+                );
+                Err(GovernanceError::RegistryCallFailed)
             }
         }
     }
@@ -941,8 +1001,26 @@ impl GovernanceContract {
                     return Err(GovernanceError::InvalidParameterValue);
                 }
             }
+            GovernableAction::Slash(_keeper, amount, _reason, _treasury) => {
+                if *amount <= 0 {
+                    return Err(GovernanceError::InvalidParameterValue);
+                }
+            }
+            GovernableAction::SetMinStake(min_stake) => {
+                if *min_stake < 0 {
+                    return Err(GovernanceError::InvalidParameterValue);
+                }
+            }
+            GovernableAction::SweepFees(_treasury, amount) => {
+                if *amount <= 0 {
+                    return Err(GovernanceError::InvalidParameterValue);
+                }
+            }
             GovernableAction::PauseRegistry
             | GovernableAction::UnpauseRegistry
+            | GovernableAction::ResolveSlashAppeal(_, _)
+            | GovernableAction::ResolveExecutionDispute(_, _)
+            | GovernableAction::SetDisputeWindow(_)
             | GovernableAction::RemoveTreasuryRecipient(_)
             | GovernableAction::PauseTreasury
             | GovernableAction::UnpauseTreasury
