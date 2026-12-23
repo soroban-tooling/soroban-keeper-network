@@ -17,7 +17,7 @@
 //! `impl` block, so a function- or impl-level attribute does not cover them.
 #![allow(clippy::too_many_arguments)]
 
-use soroban_sdk::{contractimpl, log, Address, Bytes, Env};
+use soroban_sdk::{contractimpl, Address, Bytes, Env};
 
 use crate::constants::*;
 use crate::errors::KeeperError;
@@ -186,7 +186,6 @@ impl KeeperRegistry {
         save_task(&e, task_id, &task);
 
         emit_deadline_extended(&e, task_id, new_deadline);
-        log!(&e, "Task {} deadline extended to {}", task_id, new_deadline);
         Ok(())
     }
     // ── update_verifier ──────────────────────────────────────────────────────
