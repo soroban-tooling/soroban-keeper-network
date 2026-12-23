@@ -3,7 +3,7 @@
 use super::*;
 use soroban_sdk::{
     contract, contractimpl,
-    testutils::{Address as _},
+    testutils::Address as _,
     token::{StellarAssetClient, TokenClient},
     Address, Env,
 };
@@ -32,9 +32,21 @@ pub struct MockDexRouter;
 
 #[contractimpl]
 impl MockDexRouter {
+    /// The contract that approved this router and whose tokens it pulls.
+    /// `env.invoker()` no longer exists, so the test names the payer.
+    pub fn set_payer(env: Env, payer: Address) {
+        env.storage()
+            .instance()
+            .set(&symbol_short!("payer"), &payer);
+    }
+
     pub fn set_output_rate(env: Env, rate_numerator: i128, rate_denominator: i128) {
-        env.storage().instance().set(&symbol_short!("num"), &rate_numerator);
-        env.storage().instance().set(&symbol_short!("den"), &rate_denominator);
+        env.storage()
+            .instance()
+            .set(&symbol_short!("num"), &rate_numerator);
+        env.storage()
+            .instance()
+            .set(&symbol_short!("den"), &rate_denominator);
     }
 
     pub fn swap(
@@ -45,8 +57,16 @@ impl MockDexRouter {
         min_amount_out: i128,
         recipient: Address,
     ) -> i128 {
-        let num: i128 = env.storage().instance().get(&symbol_short!("num")).unwrap_or(1);
-        let den: i128 = env.storage().instance().get(&symbol_short!("den")).unwrap_or(1);
+        let num: i128 = env
+            .storage()
+            .instance()
+            .get(&symbol_short!("num"))
+            .unwrap_or(1);
+        let den: i128 = env
+            .storage()
+            .instance()
+            .get(&symbol_short!("den"))
+            .unwrap_or(1);
 
         let out_amount = (amount_in * num) / den;
 
@@ -56,10 +76,15 @@ impl MockDexRouter {
         }
 
         // Pull token_in from caller
+        let payer: Address = env
+            .storage()
+            .instance()
+            .get(&symbol_short!("payer"))
+            .unwrap();
         let token_in_client = token::Client::new(&env, &token_in);
         token_in_client.transfer_from(
             &env.current_contract_address(),
-            &env.invoker(),
+            &payer,
             &env.current_contract_address(),
             &amount_in,
         );
@@ -75,7 +100,7 @@ impl MockDexRouter {
 #[test]
 fn test_limit_order_execution_and_slippage_protection() {
     let env = Env::default();
-    env.mock_all_auths();
+    env.mock_all_auths_allowing_non_root_auth();
 
     let contract_id = env.register(LimitOrderContract, ());
     let client = LimitOrderContractClient::new(&env, &contract_id);
@@ -102,6 +127,7 @@ fn test_limit_order_execution_and_slippage_protection() {
     // Mock DEX Router
     let router_id = env.register(MockDexRouter, ());
     let router_client = MockDexRouterClient::new(&env, &router_id);
+    router_client.set_payer(&contract_id);
     router_client.set_output_rate(&10, &1); // default rate 10x
 
     // Create Order: 1,000 token_in -> min 9,500 token_out
@@ -130,7 +156,10 @@ fn test_limit_order_execution_and_slippage_protection() {
     router_client.set_output_rate(&8, &1); // 8x < 9.5x threshold
 
     let res_slippage = client.try_execute_order(&order_id);
-    assert!(res_slippage.is_err(), "Swap must fail when output violates slippage");
+    assert!(
+        res_slippage.is_err(),
+        "Swap must fail when output violates slippage"
+    );
 
     // 3. Favorable price / acceptable slippage (rate = 10x, output = 10,000 >= min 9,500)
     router_client.set_output_rate(&10, &1);

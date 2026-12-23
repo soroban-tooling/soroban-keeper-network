@@ -13,7 +13,7 @@ fn test_condition_met_when_threshold_reached() {
     let client = ConditionTemplateContractClient::new(&env, &contract_id);
     let owner = Address::generate(&env);
 
-    client.initialize(&owner).unwrap();
+    client.initialize(&owner);
 
     let task_id = 101u64;
     client.set_task_threshold(&task_id, &1500);

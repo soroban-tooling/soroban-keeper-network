@@ -13,6 +13,14 @@ pub struct MockDcaRouter;
 
 #[contractimpl]
 impl MockDcaRouter {
+    /// The contract that approved this router and whose tokens it pulls.
+    /// `env.invoker()` no longer exists, so the test names the payer.
+    pub fn set_payer(env: Env, payer: Address) {
+        env.storage()
+            .instance()
+            .set(&symbol_short!("payer"), &payer);
+    }
+
     pub fn swap(
         env: Env,
         token_in: Address,
@@ -21,10 +29,15 @@ impl MockDcaRouter {
         min_amount_out: i128,
         recipient: Address,
     ) -> i128 {
+        let payer: Address = env
+            .storage()
+            .instance()
+            .get(&symbol_short!("payer"))
+            .unwrap();
         let token_in_client = token::Client::new(&env, &token_in);
         token_in_client.transfer_from(
             &env.current_contract_address(),
-            &env.invoker(),
+            &payer,
             &env.current_contract_address(),
             &amount_in,
         );
@@ -45,7 +58,7 @@ impl MockDcaRouter {
 #[test]
 fn test_dca_fixed_amount_and_cancellation() {
     let env = Env::default();
-    env.mock_all_auths();
+    env.mock_all_auths_allowing_non_root_auth();
 
     let contract_id = env.register(DcaContract, ());
     let client = DcaContractClient::new(&env, &contract_id);
@@ -63,6 +76,7 @@ fn test_dca_fixed_amount_and_cancellation() {
     let token_out_client = TokenClient::new(&env, &token_out_id.address());
 
     let router_id = env.register(MockDcaRouter, ());
+    MockDcaRouterClient::new(&env, &router_id).set_payer(&contract_id);
 
     // Mint 10,000 token_in to owner
     token_in_admin_client.mint(&owner, &10_000);
@@ -103,8 +117,5 @@ fn test_dca_fixed_amount_and_cancellation() {
     // Further swaps are rejected
     env.ledger().set_sequence_number(1200);
     let res_after = client.try_execute_dca_swap(&plan_id, &400);
-    assert_eq!(
-        res_after.unwrap_err().unwrap(),
-        DcaError::PlanNotActive
-    );
+    assert_eq!(res_after.unwrap_err().unwrap(), DcaError::PlanNotActive);
 }

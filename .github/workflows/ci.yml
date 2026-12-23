@@ -1201,12 +1201,18 @@ jobs:
   # it passes when all REQUIRED jobs pass and ignores advisory outcomes.
   # ───────────────────────────────────────────────────────────────────────────
   # ───────────────────────────────────────────────────────────────────────────
-  # ADVISORY — example tooling. Verifies that every Node example declares a
-  # test command, then builds/tests the examples that have no job of their own
-  # (examples/keeper-bot has `bot`, examples/keeper-bot-v2 has `bot-v2`).
-  # Path-guarded: runs the work only when examples/, the SDKs or this file
-  # change, and reports success otherwise. Not in `ci-required` yet, the same
-  # way `cli` was introduced; promoting it is a maintainer decision.
+  # ADVISORY — example tooling. Examples rot when nothing builds them, so this
+  # job checks that every example declares a test command and then runs them
+  # through scripts/test-examples.sh:
+  #   - every Node example under examples/ (`npm test`, plus `npm run lint`
+  #     where defined); keeper-bot and keeper-bot-v2 are skipped because the
+  #     required `bot` / `bot-v2` jobs already cover them
+  #   - every Rust example crate (`cargo test --locked`) and a wasm32 release
+  #     build of each example contract
+  # Path-guarded: runs the work only when examples/, the SDKs, the registry the
+  # Rust examples depend on, the workspace manifests or this file change, and
+  # reports success otherwise. Not in `ci-required` yet, the same way `cli` was
+  # introduced; promoting it is a maintainer decision.
   # ───────────────────────────────────────────────────────────────────────────
   examples:
     name: Examples (advisory)
@@ -1225,37 +1231,48 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -qE '^(examples/|packages/sdk-ts/|rust-sdk/|scripts/check-example-tests\.js|\.github/workflows/ci\.yml)'; then
+          elif git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -qE '^(examples/|packages/sdk-ts/|rust-sdk/|contracts/keeper-registry/|Cargo\.(toml|lock)$|scripts/(check-example-tests\.js|test-examples\.sh)$|\.github/workflows/ci\.yml)'; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
           else
             echo "relevant=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # The example tests are `.ts` files run directly by `node --test`, which
+      # needs Node's built-in type stripping (22.18+/24).
       - uses: actions/setup-node@v7
         if: steps.changes.outputs.relevant == 'true'
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Every example declares a test command
         if: steps.changes.outputs.relevant == 'true'
         run: node scripts/check-example-tests.js
 
-      - name: batch-register - install
+      - name: Node examples - test and lint
         if: steps.changes.outputs.relevant == 'true'
-        working-directory: examples/batch-register
-        run: npm ci --no-audit --no-fund
+        run: bash scripts/test-examples.sh node
 
-      - name: batch-register - test (dry-runs every sample task list)
+      - name: Install Rust
         if: steps.changes.outputs.relevant == 'true'
-        working-directory: examples/batch-register
-        run: npm test
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
 
-      - name: batch-register - syntax check and lint
+      - name: Restore shared cargo cache
         if: steps.changes.outputs.relevant == 'true'
-        working-directory: examples/batch-register
-        run: |
-          node --check index.js
-          npm run lint
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-cargo-host-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-host-
+
+      - name: Rust examples - test and build wasm
+        if: steps.changes.outputs.relevant == 'true'
+        run: bash scripts/test-examples.sh rust
 
   ci-required:
     name: CI required checks
