@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed — bounded aggregate batch calldata (keeper-registry v8)
+
+- `batch_register_tasks` rejects a batch whose total calldata exceeds
+  `MAX_BATCH_CALLDATA_BYTES` (32 KiB) with `KeeperError::CalldataTooLarge`
+  before any token transfer (issue #1012). `VERSION` is now 8.
+
 ### Added — docs link checking and task lifecycle guide
 
 - `scripts/check-md-links.py`: dependency-free checker for relative links and

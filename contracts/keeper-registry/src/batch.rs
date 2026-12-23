@@ -53,6 +53,21 @@ impl KeeperRegistry {
             return Err(KeeperError::InvalidReward);
         }
 
+        // Bound the aggregate payload before doing any per-entry work or
+        // moving funds: 50 entries can each be individually valid at
+        // MAX_CALLDATA_LEN while together exceeding the transaction's write
+        // budget. Rejecting here keeps an oversized batch from paying for a
+        // single cross-contract transfer first.
+        let mut total_calldata: u32 = 0;
+        for params in tasks.iter() {
+            total_calldata = total_calldata
+                .checked_add(params.calldata.len())
+                .ok_or(KeeperError::ArithmeticOverflow)?;
+        }
+        if total_calldata > MAX_BATCH_CALLDATA_BYTES {
+            return Err(KeeperError::CalldataTooLarge);
+        }
+
         // Validate every entry and total the rewards BEFORE moving any funds.
         // Whole-batch atomicity (docs §3) means a rejection here leaves zero
         // transfers and zero tasks behind — but doing the full sweep up front
