@@ -37,10 +37,9 @@ pub enum EventType {
     Upgraded,
     ReputationUpdated,
     OraclePriceConditionSet,
-    DisputeWindowUpdated,
-    ExecutionDisputed,
-    ExecutionDisputeResolved,
-    RewardsFinalized,
+    Slashed,
+    SlashAppealRaised,
+    SlashAppealResolved,
 }
 
 impl EventType {
@@ -68,10 +67,9 @@ impl EventType {
             Self::Upgraded => ("upgrade", "admin"),
             Self::ReputationUpdated => ("update", "reputation"),
             Self::OraclePriceConditionSet => ("oracond", "task"),
-            Self::DisputeWindowUpdated => ("disptwin", "admin"),
-            Self::ExecutionDisputed => ("exdisp", "task"),
-            Self::ExecutionDisputeResolved => ("exresolv", "task"),
-            Self::RewardsFinalized => ("finalize", "reward"),
+            Self::Slashed => ("slash", "stake"),
+            Self::SlashAppealRaised => ("appeal", "stake"),
+            Self::SlashAppealResolved => ("resolve", "stake"),
         }
     }
 
@@ -80,7 +78,7 @@ impl EventType {
     /// Returns `None` for a topic pair the contract does not emit, so an
     /// unrecognised event is skipped rather than mis-parsed as a known one.
     pub fn from_topics(verb: &str, noun: &str) -> Option<Self> {
-        const ALL: [EventType; 22] = [
+        const ALL: [EventType; 21] = [
             EventType::TaskRegistered,
             EventType::ConditionNotMet,
             EventType::TaskClaimed,
@@ -99,10 +97,9 @@ impl EventType {
             EventType::Upgraded,
             EventType::ReputationUpdated,
             EventType::OraclePriceConditionSet,
-            EventType::DisputeWindowUpdated,
-            EventType::ExecutionDisputed,
-            EventType::ExecutionDisputeResolved,
-            EventType::RewardsFinalized,
+            EventType::Slashed,
+            EventType::SlashAppealRaised,
+            EventType::SlashAppealResolved,
         ];
         ALL.into_iter().find(|e| e.topics() == (verb, noun))
     }
@@ -128,16 +125,15 @@ impl EventType {
             Self::Upgraded => "upgraded",
             Self::ReputationUpdated => "reputation_updated",
             Self::OraclePriceConditionSet => "oracle_price_condition_set",
-            Self::DisputeWindowUpdated => "dispute_window_updated",
-            Self::ExecutionDisputed => "execution_disputed",
-            Self::ExecutionDisputeResolved => "execution_dispute_resolved",
-            Self::RewardsFinalized => "rewards_finalized",
+            Self::Slashed => "slashed",
+            Self::SlashAppealRaised => "slash_appeal_raised",
+            Self::SlashAppealResolved => "slash_appeal_resolved",
         }
     }
 
     /// Parse the wire name produced by [`Self::as_str`].
     pub fn parse(s: &str) -> Option<Self> {
-        const ALL: [EventType; 22] = [
+        const ALL: [EventType; 21] = [
             EventType::TaskRegistered,
             EventType::ConditionNotMet,
             EventType::TaskClaimed,
@@ -156,10 +152,9 @@ impl EventType {
             EventType::Upgraded,
             EventType::ReputationUpdated,
             EventType::OraclePriceConditionSet,
-            EventType::DisputeWindowUpdated,
-            EventType::ExecutionDisputed,
-            EventType::ExecutionDisputeResolved,
-            EventType::RewardsFinalized,
+            EventType::Slashed,
+            EventType::SlashAppealRaised,
+            EventType::SlashAppealResolved,
         ];
         ALL.into_iter().find(|e| e.as_str() == s)
     }
@@ -268,23 +263,20 @@ pub enum EventPayload {
         #[schema(value_type = String)]
         threshold: I128,
     },
-    DisputeWindowUpdated {
-        old_ledgers: u32,
-        new_ledgers: u32,
-    },
-    ExecutionDisputed {
-        task_id: u64,
+    Slashed {
+        slash_id: u64,
         keeper: String,
-    },
-    ExecutionDisputeResolved {
-        task_id: u64,
-        upheld: bool,
-    },
-    RewardsFinalized {
-        keeper: String,
-        task_id: u64,
         #[schema(value_type = String)]
         amount: I128,
+        reason: String,
+    },
+    SlashAppealRaised {
+        slash_id: u64,
+        keeper: String,
+    },
+    SlashAppealResolved {
+        slash_id: u64,
+        upheld: bool,
     },
 }
 
@@ -310,10 +302,9 @@ impl EventPayload {
             Self::Upgraded { .. } => EventType::Upgraded,
             Self::ReputationUpdated { .. } => EventType::ReputationUpdated,
             Self::OraclePriceConditionSet { .. } => EventType::OraclePriceConditionSet,
-            Self::DisputeWindowUpdated { .. } => EventType::DisputeWindowUpdated,
-            Self::ExecutionDisputed { .. } => EventType::ExecutionDisputed,
-            Self::ExecutionDisputeResolved { .. } => EventType::ExecutionDisputeResolved,
-            Self::RewardsFinalized { .. } => EventType::RewardsFinalized,
+            Self::Slashed { .. } => EventType::Slashed,
+            Self::SlashAppealRaised { .. } => EventType::SlashAppealRaised,
+            Self::SlashAppealResolved { .. } => EventType::SlashAppealResolved,
         }
     }
 
@@ -350,8 +341,8 @@ impl EventPayload {
             Self::TaskClaimed { keeper, .. }
             | Self::TaskExecuted { keeper, .. }
             | Self::RewardsWithdrawn { keeper, .. }
-            | Self::ExecutionDisputed { keeper, .. }
-            | Self::RewardsFinalized { keeper, .. } => Some(keeper),
+            | Self::Slashed { keeper, .. }
+            | Self::SlashAppealRaised { keeper, .. } => Some(keeper),
             _ => None,
         }
     }
@@ -465,10 +456,9 @@ mod tests {
             "upgraded",
             "reputation_updated",
             "oracle_price_condition_set",
-            "dispute_window_updated",
-            "execution_disputed",
-            "execution_dispute_resolved",
-            "rewards_finalized",
+            "slashed",
+            "slash_appeal_raised",
+            "slash_appeal_resolved",
         ] {
             let ty = EventType::parse(name).expect("known event name");
             let (verb, noun) = ty.topics();
