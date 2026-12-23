@@ -557,3 +557,25 @@ All original design questions were answered and implemented as specified. The pl
 Two questions remain deferred: proposal cancellation (accepted as out-of-scope for the initial release due to its own attack surface) and the external audit (scoped but not yet commissioned, reserved for a future step before production deployment).
 
 The governance system is now the single source of truth for registry administration, moving the project from single-admin centralization to decentralized control.
+
+---
+
+## E24 Implementation & Status Update
+
+This section tracks the exact `GovernableAction` surface and governance hardening items as of Wave 12.
+
+### Closed `GovernableAction` Enumeration
+
+| Group | Variant | Target | Status |
+| --- | --- | --- | --- |
+| Registry parameters | `SetFeeBps(u32)`, `SetMinReward(i128)`, `SetReputationFloor(u32)`, `PauseRegistry`, `UnpauseRegistry` | `KeeperRegistry` (`DataKey::Registry`) | Wired via PR [#1503](https://github.com/soroban-tooling/soroban-keeper-network/pull/1503) (`#1041`) |
+| Treasury parameters | `AddTreasuryRecipient(Address, u32)`, `RemoveTreasuryRecipient(Address)`, `UpdateTreasuryShares(Address, u32)`, `PauseTreasury`, `UnpauseTreasury` | `Treasury` (`DataKey::Treasury`) | Enum variant present on `main`; cross-contract dispatch pending |
+| Meta-governance | `SetVotingPeriod(u32)`, `SetTimelockDelay(u32)`, `SetQuorumBps(u32)`, `SetProposalThreshold(i128)` | `GovernanceContract` instance storage | Implemented on `main` |
+| Contract upgrades | `UpgradeRegistry(BytesN<32>)`, `UpgradeTreasury(BytesN<32>)` | `KeeperRegistry` / `Treasury` | Wired via PR [#1504](https://github.com/soroban-tooling/soroban-keeper-network/pull/1504) (`#1043`) |
+| Staking, disputes & fees (E06) | `Slash`, `ResolveSlashAppeal`, `ResolveExecutionDispute`, `SetMinStake`, `SetDisputeWindow`, `SweepFees` | `KeeperRegistry` (`DataKey::Registry`) | Added & wired via PR [#1505](https://github.com/soroban-tooling/soroban-keeper-network/pull/1505) (`#1044`) |
+
+### Timelock, Cancellation & Admin Migration
+
+- **Timelock & execution failure safety:** `execute_proposal` enforces `status == Queued` and `current_ledger >= eta`. Cross-contract failures emit `emit_proposal_exec_failed` and return a typed error (`RegistryCallFailed` / `TreasuryCallFailed`) without marking the proposal `Executed`.
+- **Proposal cancellation:** `cancel_proposal(env, caller, proposal_id)` allows `proposal.proposer` or stored `DataKey::Admin` (emergency veto) to cancel `Active`, `Passed`, or `Queued` proposals, emitting `emit_proposal_cancelled` (PR [#1506](https://github.com/soroban-tooling/soroban-keeper-network/pull/1506), `#1046`).
+- **Admin migration handshake:** `GovernanceContract::accept_admin(env, current_admin, registry)` performs the one-time `transfer_admin` handshake from the current admin to the governance contract address. Two-step `propose_admin` / `accept_admin` on `KeeperRegistry` remains a separate follow-up.

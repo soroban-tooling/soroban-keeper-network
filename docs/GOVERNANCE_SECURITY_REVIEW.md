@@ -609,3 +609,16 @@ No concrete code-level findings are present at this stage, as the contracts have
 
 Before mainnet deployment, an external audit is mandatory, and the plutocracy risk quantification must be finalized in issue 0360.
 
+---
+
+## E24 Finding Status & Verification Matrix
+
+| Finding | Risk | Current Status | Notes / Evidence |
+| --- | --- | --- | --- |
+| No-op `execute_proposal` (`_ => {}` catch-all) | Critical | **In review (PRs [#1503](https://github.com/soroban-tooling/soroban-keeper-network/pull/1503), [#1504](https://github.com/soroban-tooling/soroban-keeper-network/pull/1504), [#1505](https://github.com/soroban-tooling/soroban-keeper-network/pull/1505))** | Wires registry parameter/pause, upgrade, and E06 staking/dispute/fee actions; failures emit `exfail` and leave proposals `Queued`. |
+| Missing `cancel_proposal` entry point | High | **In review (PR [#1506](https://github.com/soroban-tooling/soroban-keeper-network/pull/1506))** | Enables proposer and admin emergency-veto cancellation across `Active`/`Passed`/`Queued` states. |
+| Token self-transfer / infinite self-mint | Critical | **Open (pending PR)** | Requires guard in `contracts/governance-token/src/lib.rs` on `transfer` / `transfer_from`. |
+| Same-ledger voting snapshot (`created_at - 1`) | High | **Open (pending PR)** | Currently `vote` reads `balance_at(&voter, proposal.created_at as u32)`; follow-up will move snapshot to `created_at - 1`. |
+| `initialize` auth and address validation | Medium | **Open (pending PR)** | `GovernanceContract::initialize` currently does not call `admin.require_auth()` or store `DataKey::Treasury`. |
+| Contract storage layout & TTLs | Medium | **Documented** | See [`STORAGE_LAYOUT.md`](STORAGE_LAYOUT.md) for registry, treasury, and governance key TTL policies. |
+
