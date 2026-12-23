@@ -296,13 +296,16 @@ impl GovernanceToken {
             return Err(TokenError::InsufficientBalance);
         }
 
-        if from != to {
-            let to_balance = Self::balance(env.clone(), to.clone());
-            Self::set_balance(&env, &from, from_balance - amount);
-            Self::set_balance(&env, &to, to_balance + amount);
+        // Short-circuit: self-transfer does not mutate balance after validation
+        if from == to {
+            env.events()
+                .publish((Symbol::new(&env, "transfer"), from, to), amount);
+            return Ok(());
         }
 
-        env.storage().instance().extend_ttl(100_000, 300_000);
+        let to_balance = Self::balance(env.clone(), to.clone());
+        Self::set_balance(&env, &from, from_balance - amount);
+        Self::set_balance(&env, &to, to_balance + amount);
 
         env.events()
             .publish((Symbol::new(&env, "transfer"), from, to), amount);
@@ -339,13 +342,7 @@ impl GovernanceToken {
             return Err(TokenError::InsufficientBalance);
         }
 
-        if from != to {
-            let to_balance = Self::balance(env.clone(), to.clone());
-            Self::set_balance(&env, &from, from_balance - amount);
-            Self::set_balance(&env, &to, to_balance + amount);
-        }
-
-        // Deduct allowance
+        // Deduct allowance first (before short-circuit check)
         let key = DataKey::Allowance(AllowanceDataKey {
             from: from.clone(),
             spender: spender.clone(),
@@ -361,7 +358,16 @@ impl GovernanceToken {
         };
         env.storage().persistent().set(&key, &next_val);
 
-        env.storage().instance().extend_ttl(100_000, 300_000);
+        // Short-circuit: self-transfer does not mutate balance after validation
+        if from == to {
+            env.events()
+                .publish((Symbol::new(&env, "transfer"), from, to), amount);
+            return Ok(());
+        }
+
+        let to_balance = Self::balance(env.clone(), to.clone());
+        Self::set_balance(&env, &from, from_balance - amount);
+        Self::set_balance(&env, &to, to_balance + amount);
 
         env.events()
             .publish((Symbol::new(&env, "transfer"), from, to), amount);
