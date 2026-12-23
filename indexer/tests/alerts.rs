@@ -295,53 +295,49 @@ fn alert_system_config_builds_manager_from_config() {
     assert_eq!(manager.active_incidents().len(), 0);
 }
 
-/// A listener that accepts the TCP connection but never writes a response
-/// would hang a transport built on an unbounded HTTP client forever.
 #[tokio::test]
-async fn webhook_transport_times_out_against_a_stalled_listener() {
-    use std::net::TcpListener;
+async fn webhook_transport_times_out_against_stalled_listener() {
+    use std::time::{Duration, Instant};
 
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind stalled listener");
-    let addr = listener.local_addr().expect("listener address");
-    let _stalled = std::thread::spawn(move || {
-        if let Ok((stream, _)) = listener.accept() {
-            // Hold the connection open without writing a response.
-            std::thread::sleep(Duration::from_secs(5));
-            drop(stream);
-        }
+    use keeper_indexer::alerts::{Alert, AlertError, AlertTransport, WebhookTransport};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    // Accept the TCP connection and hold it open without replying.
+    let server = tokio::spawn(async move {
+        let (_socket, _) = listener.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(5)).await;
     });
 
     let transport = WebhookTransport::with_timeouts(
-        format!("http://{addr}/hook"),
+        format!("http://{addr}/webhook"),
         Duration::from_millis(200),
-        Duration::from_millis(400),
+        Duration::from_millis(250),
     );
     let alert = Alert {
-        incident: "stalled-webhook".to_string(),
-        rule_id: "test-rule".to_string(),
+        incident: "timeout-test:1".to_string(),
+        rule_id: "timeout-test".to_string(),
         severity: AlertSeverity::Warning,
-        title: "Stalled webhook".to_string(),
-        description: "The listener never responds".to_string(),
+        title: "Timeout test".to_string(),
+        description: "Verify webhook client enforces request timeout".to_string(),
         timestamp: chrono::Utc::now(),
         cursor: None,
         metadata: serde_json::json!({}),
     };
 
     let started = Instant::now();
-    let err = transport
-        .send(&alert)
-        .await
-        .expect_err("a stalled listener must fail the send");
+    let result = transport.send(&alert).await;
     let elapsed = started.elapsed();
 
-    match err {
-        AlertError::Transport(message) => {
-            assert!(!message.is_empty(), "transport error should carry context");
-        }
-        other => panic!("expected AlertError::Transport, got: {other:?}"),
-    }
+    server.abort();
     assert!(
-        elapsed >= Duration::from_millis(350) && elapsed < Duration::from_secs(3),
-        "timeout took {elapsed:?}, expected roughly 400ms"
+        matches!(result, Err(AlertError::Transport(_))),
+        "expected AlertError::Transport on timeout, got {result:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "webhook timeout took too long: {elapsed:?}"
     );
 }

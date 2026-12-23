@@ -79,10 +79,10 @@ pub trait AlertTransport: Send + Sync {
     fn send<'a>(&'a self, alert: &'a Alert) -> BoxFuture<'a, Result<(), AlertError>>;
 }
 
-/// Time allowed to establish the TCP/TLS connection to a webhook endpoint.
-pub const WEBHOOK_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Total time allowed for one webhook delivery, including the response body.
-pub const WEBHOOK_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Default TCP connect timeout for outbound alert webhooks.
+pub const DEFAULT_WEBHOOK_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Default end-to-end request timeout for outbound alert webhooks.
+pub const DEFAULT_WEBHOOK_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Reference webhook transport for sending alert JSON payloads to an HTTP endpoint.
 #[derive(Debug, Clone)]
@@ -93,20 +93,23 @@ pub struct WebhookTransport {
 
 impl WebhookTransport {
     pub fn new(url: impl Into<String>) -> Self {
-        Self::with_timeouts(url, WEBHOOK_CONNECT_TIMEOUT, WEBHOOK_REQUEST_TIMEOUT)
+        Self::with_timeouts(
+            url,
+            DEFAULT_WEBHOOK_CONNECT_TIMEOUT,
+            DEFAULT_WEBHOOK_REQUEST_TIMEOUT,
+        )
     }
 
-    /// Builds a transport with explicit connect and total-request timeouts.
     pub fn with_timeouts(
         url: impl Into<String>,
-        connect_timeout: Duration,
-        request_timeout: Duration,
+        connect_timeout: std::time::Duration,
+        request_timeout: std::time::Duration,
     ) -> Self {
         let client = reqwest::Client::builder()
             .connect_timeout(connect_timeout)
             .timeout(request_timeout)
             .build()
-            .expect("webhook HTTP client should build with static timeouts");
+            .expect("failed to build webhook reqwest client");
         Self {
             url: url.into(),
             client,
