@@ -8,11 +8,14 @@ use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, 
 const MIN_MAX_AGE_SECONDS: u64 = 1;
 const MAX_MAX_AGE_SECONDS: u64 = 86_400;
 const BPS_SCALE: u32 = 10_000;
+const INSTANCE_BUMP_THRESHOLD: u32 = 50_000;
+const INSTANCE_BUMP_LEDGERS: u32 = 100_000;
 
 #[contracttype]
 #[derive(Clone)]
 enum DataKey {
     Config,
+    Admin,
 }
 
 #[contracttype]
@@ -45,6 +48,7 @@ impl OracleDeviationCondition {
     /// setter for the stored configuration or reference value.
     pub fn initialize(
         env: Env,
+        admin: Address,
         oracle: Address,
         asset: Asset,
         max_age_seconds: u64,
@@ -53,7 +57,8 @@ impl OracleDeviationCondition {
         if env.storage().instance().has(&DataKey::Config) {
             return Err(DeviationError::AlreadyInitialized);
         }
-        if basis_points > BPS_SCALE {
+        admin.require_auth();
+        if basis_points == 0 || basis_points > BPS_SCALE {
             return Err(DeviationError::InvalidBasisPoints);
         }
         if !(MIN_MAX_AGE_SECONDS..=MAX_MAX_AGE_SECONDS).contains(&max_age_seconds) {
@@ -62,6 +67,7 @@ impl OracleDeviationCondition {
 
         let reference = read_normalized(&env, &oracle, &asset, max_age_seconds)
             .ok_or(DeviationError::PriceUnavailable)?;
+        env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(
             &DataKey::Config,
             &DeviationConfig {
@@ -72,7 +78,28 @@ impl OracleDeviationCondition {
                 reference_price: reference.value,
             },
         );
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_BUMP_LEDGERS);
         Ok(())
+    }
+
+    /// Permissionless TTL renewal so keepers can keep the condition live.
+    pub fn renew_ttl(env: Env) -> Result<(), DeviationError> {
+        if !env.storage().instance().has(&DataKey::Config) {
+            return Err(DeviationError::NotInitialized);
+        }
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_BUMP_LEDGERS);
+        Ok(())
+    }
+
+    pub fn admin(env: Env) -> Result<Address, DeviationError> {
+        env.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(DeviationError::NotInitialized)
     }
 
     /// Implements the registry's generic task-condition interface.
