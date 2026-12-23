@@ -106,10 +106,11 @@ pub fn parse_event(raw: &RawEvent) -> Result<Option<EventPayload>> {
         },
         // Recognised in the type system for the API's sake, but not parseable
         // from the wire yet: the contract's only reputation event today is
-        // `reputation_floor_updated` (a different shape), and `RawValue` has
-        // no string variant to carry `action`. Until the contract emits the
-        // `(update, reputation)` event this maps to, treat it like any other
-        // event we do not understand - skip it, never halt ingestion.
+        // `reputation_floor_updated` (a different shape), and the
+        // `(update, reputation)` event this maps to is not emitted yet, so we
+        // do not guess its field layout. Until the contract emits the
+        // `(update, reputation)` event, treat it like any other event we do
+        // not understand - skip it, never halt ingestion.
         EventType::ReputationUpdated => return Ok(None),
     };
 
@@ -197,6 +198,14 @@ fn symbol_at(values: &[RawValue], index: usize, event: EventType) -> Result<Stri
     match at(values, index, event)? {
         RawValue::Symbol(v) => Ok(v.clone()),
         other => Err(type_error(event, index, "symbol", other)),
+    }
+}
+
+#[allow(dead_code)]
+fn string_at(values: &[RawValue], index: usize, event: EventType) -> Result<String> {
+    match at(values, index, event)? {
+        RawValue::String(v) => Ok(v.clone()),
+        other => Err(type_error(event, index, "string", other)),
     }
 }
 
@@ -431,5 +440,22 @@ mod tests {
         let mut event = raw(["reg", "task"], vec![]);
         event.topics = vec!["reg".into()];
         assert!(parse_event(&event).expect("no error").is_none());
+    }
+
+    #[test]
+    fn string_at_extracts_a_string_payload() {
+        let values = vec![RawValue::String("approved".into())];
+        assert_eq!(
+            string_at(&values, 0, EventType::TaskRegistered).expect("string field"),
+            "approved"
+        );
+    }
+
+    #[test]
+    fn string_at_rejects_another_value_type() {
+        let values = vec![RawValue::Symbol("approved".into())];
+        let err =
+            string_at(&values, 0, EventType::TaskRegistered).expect_err("symbol is not a string");
+        assert!(err.to_string().contains("field 0 should be string"));
     }
 }
