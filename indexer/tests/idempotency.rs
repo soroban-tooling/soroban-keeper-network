@@ -174,6 +174,7 @@ impl EventSource for FixedSource {
         Ok(EventPage {
             events,
             latest_ledger_scanned: end.min(self.tip),
+            cursor: None,
         })
     }
 
