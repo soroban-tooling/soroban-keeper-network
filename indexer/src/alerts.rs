@@ -610,15 +610,59 @@ pub struct AlertManager {
     transport: Arc<dyn AlertTransport>,
     rules: Vec<Box<dyn AlertRule>>,
     active_incidents: Arc<Mutex<HashSet<String>>>,
+    store: Option<crate::store::Store>,
 }
 
 impl AlertManager {
-    /// Create a new alert manager with the given transport and rule set.
+    /// Create a new in-memory alert manager (used in unit tests and fallback mode).
     pub fn new(transport: Arc<dyn AlertTransport>, rules: Vec<Box<dyn AlertRule>>) -> Self {
         Self {
             transport,
             rules,
             active_incidents: Arc::new(Mutex::new(HashSet::new())),
+            store: None,
+        }
+    }
+
+    /// Create a new alert manager backed by [`crate::store::Store`] so incident
+    /// deduplication survives process restarts without unbounded memory growth.
+    pub fn with_store(
+        transport: Arc<dyn AlertTransport>,
+        rules: Vec<Box<dyn AlertRule>>,
+        store: crate::store::Store,
+    ) -> Self {
+        Self {
+            transport,
+            rules,
+            active_incidents: Arc::new(Mutex::new(HashSet::new())),
+            store: Some(store),
+        }
+    }
+
+    async fn claim_incident(&self, alert: &Alert) -> bool {
+        if let Some(store) = &self.store {
+            match store
+                .record_alert_incident(&alert.incident, &alert.rule_id, alert.timestamp.timestamp())
+                .await
+            {
+                Ok(inserted) => inserted,
+                Err(err) => {
+                    tracing::error!(
+                        incident = %alert.incident,
+                        error = %err,
+                        "failed to persist alert incident; falling back to in-memory dedup"
+                    );
+                    self.active_incidents
+                        .lock()
+                        .unwrap()
+                        .insert(alert.incident.clone())
+                }
+            }
+        } else {
+            self.active_incidents
+                .lock()
+                .unwrap()
+                .insert(alert.incident.clone())
         }
     }
 
@@ -632,12 +676,7 @@ impl AlertManager {
         for rule in &self.rules {
             let alerts = rule.evaluate(event);
             for alert in alerts {
-                let is_new = {
-                    let mut incidents = self.active_incidents.lock().unwrap();
-                    incidents.insert(alert.incident.clone())
-                };
-
-                if is_new {
+                if self.claim_incident(&alert).await {
                     if let Err(err) = self.transport.send(&alert).await {
                         tracing::error!(
                             incident = %alert.incident,
@@ -660,12 +699,7 @@ impl AlertManager {
         for rule in &self.rules {
             let alerts = rule.check_ledger(ledger);
             for alert in alerts {
-                let is_new = {
-                    let mut incidents = self.active_incidents.lock().unwrap();
-                    incidents.insert(alert.incident.clone())
-                };
-
-                if is_new {
+                if self.claim_incident(&alert).await {
                     if let Err(err) = self.transport.send(&alert).await {
                         tracing::error!(
                             incident = %alert.incident,

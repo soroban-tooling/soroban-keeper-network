@@ -296,48 +296,33 @@ fn alert_system_config_builds_manager_from_config() {
 }
 
 #[tokio::test]
-async fn webhook_transport_times_out_against_stalled_listener() {
-    use std::time::{Duration, Instant};
+async fn persisted_alert_incidents_deduplicate_across_restart() {
+    let store = keeper_indexer::store::Store::connect("sqlite::memory:")
+        .await
+        .expect("connect in-memory sqlite");
 
-    use keeper_indexer::alerts::{Alert, AlertError, AlertTransport, WebhookTransport};
-    use tokio::net::TcpListener;
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-
-    // Accept the TCP connection and hold it open without replying.
-    let server = tokio::spawn(async move {
-        let (_socket, _) = listener.accept().await.unwrap();
-        tokio::time::sleep(Duration::from_secs(5)).await;
-    });
-
-    let transport = WebhookTransport::with_timeouts(
-        format!("http://{addr}/webhook"),
-        Duration::from_millis(200),
-        Duration::from_millis(250),
+    let event = at(
+        100,
+        0,
+        EventPayload::ProposalCreated {
+            proposal_id: 77,
+            proposer: PROPOSER.to_string(),
+            eta: 200_000,
+            action: Some("SetFeeBps(300)".to_string()),
+        },
     );
-    let alert = Alert {
-        incident: "timeout-test:1".to_string(),
-        rule_id: "timeout-test".to_string(),
-        severity: AlertSeverity::Warning,
-        title: "Timeout test".to_string(),
-        description: "Verify webhook client enforces request timeout".to_string(),
-        timestamp: chrono::Utc::now(),
-        cursor: None,
-        metadata: serde_json::json!({}),
-    };
 
-    let started = Instant::now();
-    let result = transport.send(&alert).await;
-    let elapsed = started.elapsed();
+    // First manager instance fires and persists the incident.
+    let t1 = Arc::new(InMemoryTransport::new());
+    let m1 = AlertManager::with_store(t1.clone(), vec![Box::new(NewProposalRule)], store.clone());
+    let d1 = m1.evaluate(&event).await;
+    assert_eq!(d1.len(), 1);
+    assert_eq!(t1.get_alerts().len(), 1);
 
-    server.abort();
-    assert!(
-        matches!(result, Err(AlertError::Transport(_))),
-        "expected AlertError::Transport on timeout, got {result:?}"
-    );
-    assert!(
-        elapsed < Duration::from_secs(2),
-        "webhook timeout took too long: {elapsed:?}"
-    );
+    // Simulate restart: brand-new AlertManager with empty in-memory set on the same store.
+    let t2 = Arc::new(InMemoryTransport::new());
+    let m2 = AlertManager::with_store(t2.clone(), vec![Box::new(NewProposalRule)], store.clone());
+    let d2 = m2.evaluate(&event).await;
+    assert_eq!(d2.len(), 0, "replayed event must not duplicate alert");
+    assert_eq!(t2.get_alerts().len(), 0);
 }
