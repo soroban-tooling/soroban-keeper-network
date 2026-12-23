@@ -351,12 +351,19 @@ impl GovernanceToken {
             .storage()
             .persistent()
             .get::<DataKey, AllowanceValue>(&key)
-            .unwrap();
-        let next_val = AllowanceValue {
-            amount: current_allowance - amount,
-            expiration_ledger: val.expiration_ledger,
-        };
-        env.storage().persistent().set(&key, &next_val);
+            .ok_or(TokenError::InsufficientAllowance)?;
+        let remaining_allowance = current_allowance - amount;
+        
+        if remaining_allowance == 0 {
+            env.storage().persistent().remove(&key);
+        } else {
+            let next_val = AllowanceValue {
+                amount: remaining_allowance,
+                expiration_ledger: val.expiration_ledger,
+            };
+            env.storage().persistent().set(&key, &next_val);
+            env.storage().persistent().extend_ttl(&key, 100_000, 300_000);
+        }
 
         // Short-circuit: self-transfer does not mutate balance after validation
         if from == to {
@@ -441,12 +448,19 @@ impl GovernanceToken {
             .storage()
             .persistent()
             .get::<DataKey, AllowanceValue>(&key)
-            .unwrap();
-        let next_val = AllowanceValue {
-            amount: current_allowance - amount,
-            expiration_ledger: val.expiration_ledger,
-        };
-        env.storage().persistent().set(&key, &next_val);
+            .ok_or(TokenError::InsufficientAllowance)?;
+        let remaining_allowance = current_allowance - amount;
+        
+        if remaining_allowance == 0 {
+            env.storage().persistent().remove(&key);
+        } else {
+            let next_val = AllowanceValue {
+                amount: remaining_allowance,
+                expiration_ledger: val.expiration_ledger,
+            };
+            env.storage().persistent().set(&key, &next_val);
+            env.storage().persistent().extend_ttl(&key, 100_000, 300_000);
+        }
 
         env.storage().instance().extend_ttl(100_000, 300_000);
 

@@ -110,6 +110,11 @@ pub enum GovernableAction {
     // ── Contract Upgrades ──
     UpgradeRegistry(BytesN<32>),
     UpgradeTreasury(BytesN<32>),
+    
+    // ── Admin Transfers ──
+    TransferRegistryAdmin(Address),
+    TransferTreasuryAdmin(Address),
+    UpgradeGovernance(BytesN<32>),
 }
 
 #[contracttype]
@@ -609,8 +614,42 @@ impl GovernanceContract {
                     .instance()
                     .set(&DataKey::ProposalThreshold, thresh);
             }
-            GovernableAction::ResolveSlashAppeal(slash_id, uphold) => {
-                Self::internal_resolve_slash_appeal(&env, *slash_id, *uphold)?;
+            GovernableAction::TransferRegistryAdmin(new_admin) => {
+                let registry: Address = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::Registry)
+                    .ok_or(GovernanceError::NotInitialized)?;
+                let args: soroban_sdk::Vec<Val> = vec![
+                    &env,
+                    registry.clone().into_val(&env),
+                    new_admin.clone().into_val(&env),
+                ];
+                let _ = env.try_invoke_contract::<(), soroban_sdk::Error>(
+                    &registry,
+                    &Symbol::new(&env, "propose_admin"),
+                    args,
+                );
+            }
+            GovernableAction::TransferTreasuryAdmin(new_admin) => {
+                let treasury: Address = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::Treasury)
+                    .ok_or(GovernanceError::NotInitialized)?;
+                let args: soroban_sdk::Vec<Val> = vec![
+                    &env,
+                    treasury.clone().into_val(&env),
+                    new_admin.clone().into_val(&env),
+                ];
+                let _ = env.try_invoke_contract::<(), soroban_sdk::Error>(
+                    &treasury,
+                    &Symbol::new(&env, "propose_admin"),
+                    args,
+                );
+            }
+            GovernableAction::UpgradeGovernance(new_hash) => {
+                emit_governance_upgraded(&env, proposal_id, new_hash);
             }
             _ => {}
         }
@@ -1137,7 +1176,10 @@ impl GovernanceContract {
             | GovernableAction::UnpauseTreasury
             | GovernableAction::ResolveSlashAppeal(_, _)
             | GovernableAction::UpgradeRegistry(_)
-            | GovernableAction::UpgradeTreasury(_) => {}
+            | GovernableAction::UpgradeTreasury(_)
+            | GovernableAction::TransferRegistryAdmin(_)
+            | GovernableAction::TransferTreasuryAdmin(_)
+            | GovernableAction::UpgradeGovernance(_) => {}
         }
         Ok(())
     }
