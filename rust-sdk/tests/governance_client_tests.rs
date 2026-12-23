@@ -200,3 +200,43 @@ fn test_governance_client_nonexistent_proposal_error_decoding() {
         Some(GovernanceError::ProposalNotFound)
     );
 }
+
+#[test]
+fn decode_governance_error_covers_all_seventeen_variants() {
+    let variants = [
+        GovernanceError::AlreadyInitialized,
+        GovernanceError::NotInitialized,
+        GovernanceError::InsufficientProposerBalance,
+        GovernanceError::InvalidParameterValue,
+        GovernanceError::ProposalNotFound,
+        GovernanceError::VotingEnded,
+        GovernanceError::VotingStillActive,
+        GovernanceError::AlreadyVoted,
+        GovernanceError::QuorumNotMet,
+        GovernanceError::PassingThresholdNotMet,
+        GovernanceError::TimelockNotElapsed,
+        GovernanceError::ProposalAlreadyExecuted,
+        GovernanceError::ProposalNotQueued,
+        GovernanceError::RegistryCallFailed,
+        GovernanceError::Unauthorized,
+        GovernanceError::ArithmeticOverflow,
+        GovernanceError::InsufficientVotingPower,
+    ];
+    for variant in variants {
+        let err = soroban_keeper_sdk::ClientError::ContractError(format!(
+            "{:?}",
+            soroban_sdk::Error::from(variant)
+        ));
+        assert_eq!(
+            decode_governance_error(&err),
+            Some(variant),
+            "variant {variant:?}"
+        );
+    }
+
+    let unknown = soroban_keeper_sdk::ClientError::ContractError(format!(
+        "{:?}",
+        soroban_sdk::Error::from_contract_error(18)
+    ));
+    assert_eq!(decode_governance_error(&unknown), None);
+}
