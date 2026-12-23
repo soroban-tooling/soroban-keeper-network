@@ -21,6 +21,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
@@ -78,6 +79,11 @@ pub trait AlertTransport: Send + Sync {
     fn send<'a>(&'a self, alert: &'a Alert) -> BoxFuture<'a, Result<(), AlertError>>;
 }
 
+/// Time allowed to establish the TCP/TLS connection to a webhook endpoint.
+pub const WEBHOOK_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Total time allowed for one webhook delivery, including the response body.
+pub const WEBHOOK_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Reference webhook transport for sending alert JSON payloads to an HTTP endpoint.
 #[derive(Debug, Clone)]
 pub struct WebhookTransport {
@@ -87,9 +93,23 @@ pub struct WebhookTransport {
 
 impl WebhookTransport {
     pub fn new(url: impl Into<String>) -> Self {
+        Self::with_timeouts(url, WEBHOOK_CONNECT_TIMEOUT, WEBHOOK_REQUEST_TIMEOUT)
+    }
+
+    /// Builds a transport with explicit connect and total-request timeouts.
+    pub fn with_timeouts(
+        url: impl Into<String>,
+        connect_timeout: Duration,
+        request_timeout: Duration,
+    ) -> Self {
+        let client = reqwest::Client::builder()
+            .connect_timeout(connect_timeout)
+            .timeout(request_timeout)
+            .build()
+            .expect("webhook HTTP client should build with static timeouts");
         Self {
             url: url.into(),
-            client: reqwest::Client::new(),
+            client,
         }
     }
 
