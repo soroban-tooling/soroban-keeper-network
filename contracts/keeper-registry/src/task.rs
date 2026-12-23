@@ -54,15 +54,12 @@ impl KeeperRegistry {
     //                  this function's own behavior — only `execute_task`
     //                  consumes it. Any address is accepted (verifiers are
     //                  permissionless).
-    //   condition    — optional on-chain conditional executor. `None` behaves
-    //                  exactly as before this parameter existed; `Some(addr)` is
-    //                  stored on the task but does not change this function's own
-    //                  behavior — only `execute_task` consumes it. Any address is
-    //                  accepted (conditions are permissionless).
     //   condition    — optional pre-claim predicate implementing
-    //                  `ITaskCondition::is_met(task_id)`. `None` preserves the
-    //                  original path; false or failed evaluation leaves the
-    //                  task Pending and returns `ConditionNotMet`.
+    //                  `ITaskCondition::is_met(task_id)` (evaluated only in
+    //                  `claim_task`). `None` preserves the original path;
+    //                  `Some(addr)` is stored on the task and is permissionless
+    //                  (any address is accepted). False or failed evaluation
+    //                  leaves the task Pending and returns `ConditionNotMet`.
     //
     // Returns the new task_id.
 
@@ -260,19 +257,19 @@ impl KeeperRegistry {
     //
     //    a. Fetch the task via get_task; if task.condition is None, proceed.
     //    b. If task.condition is Some(addr):
-    //       - Simulate ITaskCondition::is_ready(task_id) against addr.
+    //       - Simulate ITaskCondition::is_met(task_id) against addr.
     //       - Record the simulated CPU/memory cost and boolean outcome.
-    //    c. If is_ready returns false, do not claim; condition not met yet.
-    //    d. If is_ready returns true:
+    //    c. If is_met returns false, do not claim; condition not met yet.
+    //    d. If is_met returns true:
     //       - Calculate: claim_cost = base_claim_tx_cost + condition_sim_cost.
     //       - Only claim if: task.reward >= claim_cost + off_chain_cost + margin.
-    //    e. If simulated is_ready panics or times out, treat as high-risk
+    //    e. If simulated is_met panics or times out, treat as high-risk
     //       and skip or apply stricter validation thresholds.
     //
     // 4. **Panic Isolation:**
     //    If the condition panics (a sign the contract is broken or malicious),
-    //    claim_task catches the panic via try_invoke_contract, returns
-    //    ConditionCheckFailed, and leaves the task Pending and retryable.
+    //    claim_task catches the panic via try_is_met, returns
+    //    ConditionNotMet, and leaves the task Pending and retryable.
     //    The transaction does NOT abort; the keeper is free to retry later
     //    or wait for the deadline and call expire_task to recover escrow.
     //

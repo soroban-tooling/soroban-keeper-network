@@ -1,5 +1,7 @@
 # Task Conditions Design (E10)
 
+> **Implemented Specification:** For the shipped `claim_task`-only flow (`ITaskCondition::is_met(task_id)`, `KeeperError::ConditionNotMet`, and `("condfail", "task")` event), see [Task Conditions Design and E10 Retrospective](#task-conditions-design-and-e10-retrospective) below. Earlier sections in this file preserve historical pre-implementation drafts; conditions are evaluated exclusively in `claim_task` and never in `execute_task`.
+
 This is the design document for task-attached conditions — on-chain predicates that gate claiming, answering whether an off-chain condition (e.g., a price crossing a threshold, a position becoming liquidatable) is actually true before a keeper commits to work.
 
 **Status: core slice design**. This document establishes the architecture and resource-cost decisions that implementation issues 0391–0404 will execute against.
