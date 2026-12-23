@@ -163,18 +163,16 @@ pub const MAX_BATCH_READ: u32 = 50;
 /// below this cap. See `docs/BATCH_OPERATIONS.md` §4.
 pub const MAX_BATCH_SIZE: u32 = 50;
 
-/// Maximum aggregate `calldata` bytes accepted across all entries of one
-/// [`KeeperRegistry::batch_register_tasks`] call.
+/// Maximum aggregate `calldata` bytes across all entries in a single
+/// [`KeeperRegistry::batch_register_tasks`] call (issue #1012).
 ///
-/// Entry count alone is not enough: [`MAX_BATCH_SIZE`] entries each carrying
-/// the per-task maximum [`MAX_CALLDATA_LEN`] (1 KiB) would put 50 KiB of raw
-/// payload in a single transaction, on top of every `Task` struct's metadata,
-/// the per-entry token transfer, and the per-entry event. Soroban caps a
-/// transaction's total ledger write bytes (100 KiB on mainnet by default), so
-/// the 50 KiB worst case leaves little room for that overhead. 32 KiB keeps a
-/// maximum-size batch comfortably inside the write budget while still allowing
-/// 32 maximum-size payloads, or 50 entries averaging ~655 bytes each.
-pub const MAX_BATCH_CALLDATA_BYTES: u32 = 32 * 1024;
+/// While each task is individually capped at [`MAX_CALLDATA_LEN`] (1 KiB) and
+/// entry count at [`MAX_BATCH_SIZE`] (50), allowing 50 full 1 KiB payloads in
+/// one transaction would write ~50 KiB of calldata alone before task metadata,
+/// token transfers, and events. Capping aggregate calldata at 16 KiB keeps
+/// worst-case batch transactions safely inside Soroban per-tx write-byte and
+/// CPU limits.
+pub const MAX_BATCH_CALLDATA_BYTES: u32 = 16_384;
 
 /// Ledgers close roughly every 5 seconds on Stellar. Used only to sanity-check
 /// that a task's storage outlives its deadline; a conservative estimate is
