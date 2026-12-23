@@ -87,11 +87,7 @@ impl KeeperRegistry {
     /// or a Claimed task whose lock window has elapsed. Lets keeper bots
     /// pre-filter candidates without simulating a full claim_task call.
     pub fn is_claimable(e: Env, task_id: u64) -> bool {
-        if e.storage()
-            .instance()
-            .get(&DataKey::Paused)
-            .unwrap_or(false)
-        {
+        if require_not_paused(&e).is_err() {
             return false;
         }
         match load_task(&e, task_id) {
