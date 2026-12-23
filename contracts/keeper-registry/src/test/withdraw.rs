@@ -184,6 +184,24 @@ fn test_sweep_fees_to_treasury() {
 }
 
 #[test]
+fn test_sweep_fees_rejects_self_and_token_destinations() {
+    let s = setup();
+    let _ = executed_task_keeper(&s); // 30_000 fee accrued
+
+    assert_eq!(
+        s.registry
+            .try_sweep_fees(&s.admin, &s.registry.address, &30_000i128),
+        Err(Ok(KeeperError::InvalidDestination))
+    );
+    assert_eq!(
+        s.registry
+            .try_sweep_fees(&s.admin, &s.token_id, &30_000i128),
+        Err(Ok(KeeperError::InvalidDestination))
+    );
+    assert_eq!(s.registry.fees_accrued(), 30_000i128);
+}
+
+#[test]
 fn test_sweep_more_than_accrued_fails() {
     let s = setup();
     let _ = executed_task_keeper(&s); // 30_000 accrued
