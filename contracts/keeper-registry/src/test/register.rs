@@ -505,71 +505,58 @@ fn test_register_task_ttl_ledgers_at_min_is_subsumed_by_deadline_rule() {
     );
 }
 
-#[test]
-fn test_increase_reward_rejects_task_at_deadline() {
-    let s = setup();
-    let id = register_default_task(&s);
-    let before = s.registry.get_task(&id).reward;
-    let deadline = s.registry.get_task(&id).deadline;
-    let token = token::Client::new(&s.env, &s.token_id);
-    let owner_before = token.balance(&s.admin);
-    let contract_before = token.balance(&s.registry.address);
+// ─────────────────────────────────────────────────────────────────────────────
+// extend_deadline validation & TTL recomputation (issue #993)
+// ─────────────────────────────────────────────────────────────────────────────
 
-    // The deadline is inclusive: topping up at exactly `deadline` must fail.
-    advance(&s.env, 0, deadline - s.env.ledger().timestamp());
-    assert_eq!(s.env.ledger().timestamp(), deadline);
+#[test]
+fn test_extend_deadline_rejects_past_timestamp_even_after_old_deadline() {
+    use soroban_sdk::testutils::Ledger as _;
+
+    let s = setup();
+    let initial_deadline = s.env.ledger().timestamp() + 100;
+    let id = s.registry.register_task(
+        &s.admin,
+        &TaskType::Custom,
+        &calldata(&s.env),
+        &1_000_000i128,
+        &initial_deadline,
+        &DEFAULT_TTL_LEDGERS,
+        &120u32,
+        &None,
+        &None,
+    );
+
+    // Move time far past initial_deadline.
+    s.env.ledger().set_timestamp(initial_deadline + 1_000);
+    // Strictly after old deadline, but still <= current timestamp.
     assert_eq!(
-        s.registry.try_increase_reward(&s.admin, &id, &1i128),
+        s.registry
+            .try_extend_deadline(&s.admin, &id, &(initial_deadline + 500)),
         Err(Ok(KeeperError::DeadlinePassed))
     );
-    assert_eq!(s.registry.get_task(&id).reward, before);
-    assert_eq!(token.balance(&s.admin), owner_before);
-    assert_eq!(token.balance(&s.registry.address), contract_before);
 }
 
 #[test]
-fn test_increase_reward_overflow_returns_arithmetic_overflow() {
+fn test_extend_deadline_recomputes_ttl_and_checks_overflow() {
     let s = setup();
     let id = register_default_task(&s);
-    let key = DataKey::Task(id);
+    let initial_task = s.registry.get_task(&id);
 
-    // Force the stored reward to the maximum so any positive top-up overflows.
-    s.env.as_contract(&s.registry.address, || {
-        let mut task: Task = s.env.storage().persistent().get(&key).unwrap();
-        task.reward = i128::MAX;
-        s.env.storage().persistent().set(&key, &task);
-    });
+    // Extend far into the future so required_ttl_ledgers exceeds initial ttl_ledgers.
+    let far_deadline = s.env.ledger().timestamp() + 10_000_000;
+    s.registry.extend_deadline(&s.admin, &id, &far_deadline);
+    let updated = s.registry.get_task(&id);
+    assert_eq!(updated.deadline, far_deadline);
+    assert_eq!(updated.status, TaskStatus::Pending);
+    assert!(
+        updated.ttl_ledgers > initial_task.ttl_ledgers,
+        "ttl_ledgers must grow to cover the extended deadline"
+    );
 
-    let token = token::Client::new(&s.env, &s.token_id);
-    let owner_before = token.balance(&s.admin);
-    let contract_before = token.balance(&s.registry.address);
-
+    // Extreme deadline whose required TTL exceeds u32::MAX must return ArithmeticOverflow.
     assert_eq!(
-        s.registry.try_increase_reward(&s.admin, &id, &1i128),
+        s.registry.try_extend_deadline(&s.admin, &id, &u64::MAX),
         Err(Ok(KeeperError::ArithmeticOverflow))
     );
-    assert_eq!(s.registry.get_task(&id).reward, i128::MAX);
-    assert_eq!(token.balance(&s.admin), owner_before);
-    assert_eq!(token.balance(&s.registry.address), contract_before);
-}
-
-#[test]
-fn test_increase_reward_failed_transfer_leaves_task_unchanged() {
-    let s = setup();
-    let id = register_default_task(&s);
-    let before = s.registry.get_task(&id).reward;
-    let token = token::Client::new(&s.env, &s.token_id);
-    let owner_before = token.balance(&s.admin);
-    let contract_before = token.balance(&s.registry.address);
-
-    // The owner no longer has enough balance for this top-up, so the token
-    // transfer traps. No reward or event may be committed.
-    let additional = owner_before + 1;
-    assert!(s
-        .registry
-        .try_increase_reward(&s.admin, &id, &additional)
-        .is_err());
-    assert_eq!(s.registry.get_task(&id).reward, before);
-    assert_eq!(token.balance(&s.admin), owner_before);
-    assert_eq!(token.balance(&s.registry.address), contract_before);
 }

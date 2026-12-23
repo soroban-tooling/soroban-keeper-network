@@ -177,12 +177,16 @@ impl KeeperRegistry {
             TaskStatus::Pending | TaskStatus::Claimed => {}
             _ => return Err(KeeperError::InvalidTaskStatus),
         }
-        if new_deadline <= task.deadline {
+        if new_deadline <= task.deadline || new_deadline <= e.ledger().timestamp() {
             return Err(KeeperError::DeadlinePassed);
         }
 
+        let req_ttl = required_ttl_ledgers(&e, new_deadline);
+        let req_ttl_u32 = u32::try_from(req_ttl).map_err(|_| KeeperError::ArithmeticOverflow)?;
+
         bump_instance(&e);
         task.deadline = new_deadline;
+        task.ttl_ledgers = task.ttl_ledgers.max(req_ttl_u32);
         save_task(&e, task_id, &task);
 
         emit_deadline_extended(&e, task_id, new_deadline);
