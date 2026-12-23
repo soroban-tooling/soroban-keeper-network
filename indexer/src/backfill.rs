@@ -215,19 +215,50 @@ impl<S: EventSource> Backfiller<S> {
         max_drain: Duration,
         mut shutdown: Pin<Box<dyn Future<Output = ()> + Send>>,
     ) -> Result<()> {
+        let mut backoff = poll_interval;
+        let max_backoff = poll_interval.saturating_mul(8);
+
         loop {
             let pass = self.run_to_tip(configured_start);
             tokio::pin!(pass);
 
-            tokio::select! {
+            let delay = tokio::select! {
                 biased;
                 result = &mut pass => {
-                    self.log_pass(&result?);
+                    match result {
+                        Ok(report) => {
+                            self.log_pass(&report);
+                            backoff = poll_interval;
+                            poll_interval
+                        }
+                        Err(err) => {
+                            if err.downcast_ref::<LedgerDiscrepancyError>().is_some() {
+                                return Err(err);
+                            }
+                            tracing::warn!(
+                                error = %format!("{err:#}"),
+                                retry_in_secs = backoff.as_secs_f64(),
+                                "transient ingestion error; keeping service alive and retrying after backoff",
+                            );
+                            let wait = backoff;
+                            backoff = backoff.saturating_mul(2).min(max_backoff);
+                            wait
+                        }
+                    }
                 }
                 _ = &mut shutdown => {
                     tracing::info!("shutdown requested; draining the in-flight ingestion pass");
                     match tokio::time::timeout(max_drain, &mut pass).await {
-                        Ok(result) => self.log_pass(&result?),
+                        Ok(Ok(report)) => self.log_pass(&report),
+                        Ok(Err(err)) => {
+                            if err.downcast_ref::<LedgerDiscrepancyError>().is_some() {
+                                return Err(err);
+                            }
+                            tracing::warn!(
+                                error = %format!("{err:#}"),
+                                "in-flight ingestion pass failed transiently during shutdown drain",
+                            );
+                        }
                         Err(_) => tracing::warn!(
                             max_drain_secs = max_drain.as_secs(),
                             "in-flight ingestion pass did not finish within the drain window; \
@@ -236,11 +267,11 @@ impl<S: EventSource> Backfiller<S> {
                     }
                     return Ok(());
                 }
-            }
+            };
 
             tokio::select! {
                 biased;
-                () = tokio::time::sleep(poll_interval) => {}
+                () = tokio::time::sleep(delay) => {}
                 _ = &mut shutdown => {
                     tracing::info!("shutdown requested between ingestion passes");
                     return Ok(());
@@ -794,25 +825,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_pass_propagates_the_error_instead_of_looping_forever() {
+    async fn a_transient_rpc_failure_retries_and_catches_up_without_exiting() {
         let source = FixtureSource::new(history(), 320);
         source.fail_once_at(100);
         let backfiller = backfiller(source, 100).await;
+        let progress = backfiller.progress();
 
-        let err = backfiller
-            .run_until_shutdown(
-                100,
-                Duration::from_secs(3600),
-                Duration::from_secs(5),
-                never_shutdown(),
-            )
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let handle = tokio::spawn(async move {
+            backfiller
+                .run_until_shutdown(
+                    100,
+                    Duration::from_millis(10),
+                    Duration::from_secs(5),
+                    Box::pin(async move {
+                        let _ = rx.await;
+                    }),
+                )
+                .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while progress.snapshot().lag_ledgers() != Some(0) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("backfiller must recover from transient failure and catch up");
+
+        let _ = tx.send(());
+        handle
             .await
-            .expect_err("the simulated RPC failure must surface, not be swallowed");
-        assert!(
-            err.chain()
-                .any(|cause| cause.to_string().contains("simulated RPC failure")),
-            "error chain should mention the simulated failure, got: {err:?}"
-        );
+            .expect("join")
+            .expect("transient error must not abort run_until_shutdown");
     }
     #[tokio::test]
     async fn progress_reports_zero_lag_once_a_pass_reaches_the_tip() {
