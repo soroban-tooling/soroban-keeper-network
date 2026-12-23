@@ -64,7 +64,13 @@ impl RpcTransport for LocalTransport {
         }
         // Reads must not change state; simulating a write here would apply it
         // to the local ledger, so only read-only functions are executed now.
-        let read_only = ["get_task", "get_fee_bps", "is_paused"];
+        let read_only = [
+            "get_task",
+            "get_fee_bps",
+            "is_paused",
+            "keeper_reputation",
+            "effective_reputation",
+        ];
         if read_only.contains(&request.function.as_str()) {
             Ok(SimulationOutcome {
                 return_value: self.invoke(request)?,
@@ -180,6 +186,25 @@ async fn transient_simulation_failures_are_retried() {
         err.root(),
         RegistryClientError::Transport(TransportError::Timeout)
     ));
+}
+
+#[tokio::test]
+async fn reputation_views_decode_reputation_record() {
+    let f = fixture();
+    let c = client(&f, 0);
+    let keeper = Address::generate(&f.env);
+
+    let stored = c.keeper_reputation(&keeper).await.unwrap();
+    assert_eq!(stored.successes, 0);
+    assert_eq!(stored.missed_claims, 0);
+    assert_eq!(stored.score_bps, 0);
+    assert_eq!(stored.last_updated_ledger, 0);
+
+    let effective = c.effective_reputation(&keeper).await.unwrap();
+    assert_eq!(effective.successes, 0);
+    assert_eq!(effective.missed_claims, 0);
+    assert_eq!(effective.score_bps, 0);
+    assert_eq!(effective.last_updated_ledger, 0);
 }
 
 #[tokio::test]
