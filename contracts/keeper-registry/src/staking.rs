@@ -374,19 +374,24 @@ impl KeeperRegistry {
     // contract does not hold it in escrow while an appeal is pending (see
     // docs/STAKING_DESIGN.md §4.1: a post-slash appeal, not a pre-slash
     // hold). Upholding an appeal is therefore a genuine refund, not an
-    // internal bookkeeping reversal: the admin must supply the funds being
+    // internal bookkeeping reversal: a payer must supply the funds being
     // returned, exactly as `stake_deposit` requires the depositing party to
-    // authorize and fund its own transfer. `uphold_appeal = true` pulls
-    // `record.amount` from `admin` into the contract and credits it back to
-    // the keeper's stake; `uphold_appeal = false` leaves the slash standing
-    // with no transfer. Either way the appeal is considered resolved and
-    // the record is removed, so it cannot be re-resolved.
+    // authorize and fund its own transfer. `refund_source` lets a governance
+    // or multisig admin that holds no tokens direct the refund transfer from
+    // a funded treasury/reserve address (which must authorize the call via
+    // `require_auth` when `uphold_appeal` is true); `None` defaults to
+    // `admin`. `uphold_appeal = true` pulls `record.amount` from the payer
+    // into the contract and credits it back to the keeper's stake;
+    // `uphold_appeal = false` leaves the slash standing with no transfer.
+    // Either way the appeal is considered resolved and the record is removed,
+    // so it cannot be re-resolved.
 
     pub fn resolve_slash_appeal(
         e: Env,
         admin: Address,
         slash_id: u64,
         uphold_appeal: bool,
+        refund_source: Option<Address>,
     ) -> Result<(), KeeperError> {
         require_admin(&e, &admin)?;
 
@@ -401,6 +406,16 @@ impl KeeperRegistry {
             return Err(KeeperError::SlashNotFound);
         }
 
+        let payer = if uphold_appeal {
+            let payer = refund_source.unwrap_or_else(|| admin.clone());
+            if payer != admin {
+                payer.require_auth();
+            }
+            Some(payer)
+        } else {
+            None
+        };
+
         bump_instance(&e);
 
         // Effects before interaction: the record is removed (so a second
@@ -408,10 +423,11 @@ impl KeeperRegistry {
         // never-appealed id would) before the refund transfer runs.
         e.storage().persistent().remove(&record_key);
 
-        if uphold_appeal {
-            let mut stake_restore = record
-                .amount
-                .checked_sub(record.from_unbond)
+        if let Some(payer) = payer {
+            let stake_key = DataKey::KeeperStake(record.keeper.clone());
+            let current = keeper_stake_of(&e, &record.keeper);
+            let restored = current
+                .checked_add(record.amount)
                 .ok_or(KeeperError::ArithmeticOverflow)?;
 
             if record.from_unbond > 0 {
@@ -472,8 +488,7 @@ impl KeeperRegistry {
                 );
             }
 
-            reward_token(&e)?.transfer(&admin, &e.current_contract_address(), &record.amount);
-            revert_slash_history(&e, &record.keeper, record.amount);
+            reward_token(&e)?.transfer(&payer, &e.current_contract_address(), &record.amount);
         }
 
         emit_slash_appeal_resolved(&e, slash_id, uphold_appeal);
