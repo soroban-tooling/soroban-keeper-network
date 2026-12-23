@@ -4,13 +4,13 @@
 use keeper_registry::{KeeperError, KeeperRegistry, KeeperRegistryClient as RawClient};
 use soroban_keeper_sdk::{
     InvocationRequest, KeeperRegistryClient, KeypairSigner, RegistryClientError, RetryPolicy,
-    RpcTransport, SignedTransaction, SimulationOutcome,
+    RpcTransport, SignedTransaction, SimulationOutcome, TaskType,
 };
 use soroban_keeper_sdk::{RpcCallError, TransportError};
 use soroban_sdk::xdr::ScVal;
-use soroban_sdk::{testutils::Address as _, Address, Env, Symbol, TryFromVal, Val};
+use soroban_sdk::{testutils::Address as _, Address, Bytes, Env, Symbol, TryFromVal, Val};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Runs invocations against a local `Env`. `Env` is not `Send`, so calls are
 /// executed synchronously and only the resulting plain data crosses the await.
@@ -222,4 +222,93 @@ async fn write_without_signer_fails_before_any_rpc() {
         c.set_fee_bps(1).await.unwrap_err().root(),
         RegistryClientError::NoSigner
     ));
+}
+
+struct CapturingTransport {
+    requests: Arc<Mutex<Vec<InvocationRequest>>>,
+}
+
+unsafe impl Send for CapturingTransport {}
+unsafe impl Sync for CapturingTransport {}
+
+impl CapturingTransport {
+    fn new() -> (Self, Arc<Mutex<Vec<InvocationRequest>>>) {
+        let requests = Arc::new(Mutex::new(vec![]));
+        (
+            Self {
+                requests: requests.clone(),
+            },
+            requests,
+        )
+    }
+}
+
+impl RpcTransport for CapturingTransport {
+    async fn simulate(
+        &self,
+        request: &InvocationRequest,
+    ) -> Result<SimulationOutcome, RpcCallError<u32>> {
+        self.requests.lock().unwrap().push(request.clone());
+        Ok(SimulationOutcome {
+            return_value: ScVal::U64(42),
+            transaction: vec![1, 2, 3],
+        })
+    }
+
+    async fn submit(&self, _signed: &SignedTransaction) -> Result<ScVal, RpcCallError<u32>> {
+        Ok(ScVal::U64(42))
+    }
+}
+
+#[tokio::test]
+async fn register_task_encodes_condition_as_ninth_argument() {
+    let env = Env::default();
+    let admin = Address::generate(&env);
+    let condition = Address::generate(&env);
+    let (transport, requests) = CapturingTransport::new();
+    let c = KeeperRegistryClient::new("C", "url", "pass", transport)
+        .with_signer(KeypairSigner::new(admin.clone()));
+
+    let id = c
+        .register_task(
+            TaskType::Liquidation,
+            Bytes::from_array(&env, &[1, 2]),
+            1_000,
+            2_000,
+            18_000,
+            12,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(id, 42);
+
+    c.register_task(
+        TaskType::Liquidation,
+        Bytes::from_array(&env, &[3, 4]),
+        1_000,
+        2_000,
+        18_000,
+        12,
+        None,
+        Some(condition.clone()),
+    )
+    .await
+    .unwrap();
+
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+
+    let without_condition = &requests[0];
+    assert_eq!(without_condition.function, "register_task");
+    assert_eq!(without_condition.args.len(), 9);
+    assert_eq!(without_condition.args[0], ScVal::from(admin));
+    assert!(matches!(without_condition.args[7], ScVal::Void));
+    assert!(matches!(without_condition.args[8], ScVal::Void));
+
+    let with_condition = &requests[1];
+    assert_eq!(with_condition.args.len(), 9);
+    assert!(matches!(with_condition.args[7], ScVal::Void));
+    assert_eq!(with_condition.args[8], ScVal::from(condition));
 }
