@@ -64,6 +64,11 @@ pub(crate) const KEEPER_BALANCE_BUMP_LEDGERS: u32 = 100_000;
 /// remain. Mirrors [`INSTANCE_BUMP_THRESHOLD`].
 pub(crate) const KEEPER_BALANCE_BUMP_THRESHOLD: u32 = 50_000;
 
+/// Short audit TTL requested for terminal task entries (`Executed`,
+/// `Cancelled`, `Expired`) so closing out a long-lived task does not pay full
+/// `task.ttl_ledgers` archival rent on a dead record (~1 day at 5s/ledger).
+pub(crate) const TERMINAL_TASK_TTL_LEDGERS: u32 = 17_280; // ~1 day
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Contract
 // ─────────────────────────────────────────────────────────────────────────────

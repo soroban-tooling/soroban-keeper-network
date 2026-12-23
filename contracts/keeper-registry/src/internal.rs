@@ -108,22 +108,15 @@ pub(crate) fn load_task(e: &Env, task_id: u64) -> Result<Task, KeeperError> {
 }
 
 pub(crate) fn save_task(e: &Env, task_id: u64, task: &Task) {
-    e.storage().persistent().set(&DataKey::Task(task_id), task);
-    // Live tasks need enough runway to survive through claim and execution.
-    // Once a task reaches a terminal state there is nothing left to keep
-    // alive, so only a short audit window is retained instead of renewing the
-    // full `ttl_ledgers` on every terminal transition. `extend_ttl` never
-    // shortens an existing entry, so a terminal task keeps whatever runway it
-    // already had and is only topped up to the audit floor when nearly gone.
-    let retain_ledgers = match &task.status {
+    let key = DataKey::Task(task_id);
+    e.storage().persistent().set(&key, task);
+    let ttl = match task.status {
         TaskStatus::Pending | TaskStatus::Claimed => task.ttl_ledgers,
         TaskStatus::Executed | TaskStatus::Cancelled | TaskStatus::Expired => {
-            TERMINAL_TASK_TTL_LEDGERS
+            task.ttl_ledgers.min(TERMINAL_TASK_TTL_LEDGERS)
         }
     };
-    e.storage()
-        .persistent()
-        .extend_ttl(&DataKey::Task(task_id), retain_ledgers, retain_ledgers);
+    e.storage().persistent().extend_ttl(&key, ttl, ttl);
 }
 
 pub(crate) fn reward_token(e: &Env) -> Result<token::Client<'_>, KeeperError> {
