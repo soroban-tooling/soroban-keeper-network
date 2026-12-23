@@ -106,6 +106,7 @@ async fn serve_seeded_api_for_loadtest() {
         // A load test measures the server itself, not its rate limiter.
         u32::MAX,
         u32::MAX,
+        &[],
     );
 
     let listener = TcpListener::bind(("127.0.0.1", port as u16))
