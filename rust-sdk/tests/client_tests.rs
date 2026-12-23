@@ -1,9 +1,11 @@
 use soroban_keeper_sdk::{
-    BatchTaskParams, KeeperClient, KeypairSigner, TaskRegisteredEvent, TaskType, TransactionSigner,
+    decode_event, BatchTaskParams, KeeperClient, KeeperEvent, KeypairSigner, TaskRegisteredEvent,
+    TaskType, TransactionSigner,
 };
+use soroban_sdk::xdr::ScVal;
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _},
-    token, Address, Bytes, Env, Vec,
+    testutils::{Address as _, Events as _},
+    token, Address, Bytes, Env, IntoVal, Symbol, TryFromVal, Val, Vec,
 };
 
 struct CustomHsmSigner {
@@ -49,11 +51,108 @@ fn test_event_decoding() {
         owner: owner.clone(),
         reward: 5_000_000,
         deadline: 1_700_000_000,
+        condition: None,
     };
 
     assert_eq!(event.task_id, 42);
     assert_eq!(event.owner, owner);
     assert_eq!(event.reward, 5_000_000);
+    assert_eq!(event.condition, None);
+}
+
+fn scvals_from_vec(env: &Env, values: &Vec<Val>) -> std::vec::Vec<ScVal> {
+    values
+        .iter()
+        .map(|value| ScVal::try_from_val(env, &value).unwrap())
+        .collect()
+}
+
+#[test]
+fn test_decode_real_task_registered_events() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(keeper_registry::KeeperRegistry, ());
+    let admin = Address::generate(&env);
+    let token_contract = env.register_stellar_asset_contract_v2(admin.clone());
+    let reward_token = token_contract.address();
+    token::StellarAssetClient::new(&env, &reward_token).mint(&admin, &10_000_000);
+
+    let raw = keeper_registry::KeeperRegistryClient::new(&env, &contract_id);
+    raw.initialize(&admin, &reward_token, &300);
+    let deadline = env.ledger().timestamp() + 3_600;
+    let condition = Address::generate(&env);
+
+    let task_id = raw.register_task(
+        &admin,
+        &TaskType::Liquidation,
+        &Bytes::from_array(&env, &[1, 2, 3]),
+        &1_000_000,
+        &deadline,
+        &18_000u32,
+        &12u32,
+        &None,
+        &Some(condition.clone()),
+    );
+    let events = env.events().all();
+    let event = events.get(events.len() - 1).unwrap();
+    let topics = scvals_from_vec(&env, &event.1);
+    let data = ScVal::try_from_val(&env, &event.2).unwrap();
+
+    match decode_event(&env, &topics, &data).unwrap() {
+        KeeperEvent::TaskRegistered(decoded) => {
+            assert_eq!(decoded.task_id, task_id);
+            assert_eq!(decoded.owner, admin);
+            assert_eq!(decoded.reward, 1_000_000);
+            assert_eq!(decoded.deadline, deadline);
+            assert_eq!(decoded.condition, Some(condition));
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    let task_without_condition = raw.register_task(
+        &admin,
+        &TaskType::Liquidation,
+        &Bytes::from_array(&env, &[4, 5, 6]),
+        &1_000_000,
+        &deadline,
+        &18_000u32,
+        &12u32,
+        &None,
+        &None,
+    );
+    let events = env.events().all();
+    let event = events.get(events.len() - 1).unwrap();
+    let topics = scvals_from_vec(&env, &event.1);
+    let data = ScVal::try_from_val(&env, &event.2).unwrap();
+
+    match decode_event(&env, &topics, &data).unwrap() {
+        KeeperEvent::TaskRegistered(decoded) => {
+            assert_eq!(decoded.task_id, task_without_condition);
+            assert_eq!(decoded.condition, None);
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    let reg_topic: Val = Symbol::new(&env, "reg").into_val(&env);
+    let task_topic: Val = Symbol::new(&env, "task").into_val(&env);
+    let legacy_topics = [
+        ScVal::try_from_val(&env, &reg_topic).unwrap(),
+        ScVal::try_from_val(&env, &task_topic).unwrap(),
+    ];
+    let legacy_payload = (task_id, admin.clone(), 1_000_000i128, deadline);
+    let legacy_val: Val = legacy_payload.into_val(&env);
+    let legacy_data = ScVal::try_from_val(&env, &legacy_val).unwrap();
+    match decode_event(&env, &legacy_topics, &legacy_data).unwrap() {
+        KeeperEvent::TaskRegistered(decoded) => {
+            assert_eq!(decoded.task_id, task_id);
+            assert_eq!(decoded.owner, admin);
+            assert_eq!(decoded.reward, 1_000_000);
+            assert_eq!(decoded.deadline, deadline);
+            assert_eq!(decoded.condition, None);
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
 }
 
 #[test]
