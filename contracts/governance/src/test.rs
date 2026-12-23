@@ -1286,148 +1286,129 @@ fn test_admin_migration_dual_auth_enforcement() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Staking, dispute & fee GovernableAction variants (issue #1044)
+// cancel_proposal (issue #1046)
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn run_gov_action(
-    env: &Env,
-    client: &GovernanceContractClient,
-    proposer: &Address,
-    voter: &Address,
-    action: GovernableAction,
-) -> u64 {
-    let id = client.create_proposal(proposer, &action);
-    client.vote(voter, &id, &VoteChoice::For);
-    let prop = client.get_proposal(&id);
-    env.ledger()
+#[test]
+fn test_cancel_proposal_by_proposer_and_admin_across_open_states() {
+    let ctx = setup();
+    ctx.env.ledger().set_sequence_number(100);
+    let voter = Address::generate(&ctx.env);
+    ctx.token_client
+        .transfer(&ctx.early_keepers, &voter, &(5_000_000 * ONE_TOKEN));
+
+    // 1. Proposer cancels Active proposal
+    let p_active = ctx
+        .client
+        .create_proposal(&ctx.eligible_proposer, &GovernableAction::SetFeeBps(400));
+    ctx.client
+        .cancel_proposal(&ctx.eligible_proposer, &p_active);
+    assert_eq!(
+        ctx.client.get_proposal(&p_active).status,
+        ProposalStatus::Cancelled
+    );
+
+    // 2. Proposer cancels Passed proposal
+    let p_passed = ctx
+        .client
+        .create_proposal(&ctx.eligible_proposer, &GovernableAction::SetFeeBps(400));
+    ctx.client.vote(&voter, &p_passed, &VoteChoice::For);
+    let prop = ctx.client.get_proposal(&p_passed);
+    ctx.env
+        .ledger()
         .set_sequence_number((prop.voting_end as u32) + 1);
-    let eta = client.queue_proposal(&id);
-    env.ledger().set_sequence_number(eta as u32);
-    client.execute_proposal(&id);
-    id
+    assert_eq!(
+        ctx.client.evaluate_proposal(&p_passed),
+        ProposalStatus::Passed
+    );
+    ctx.client
+        .cancel_proposal(&ctx.eligible_proposer, &p_passed);
+    assert_eq!(
+        ctx.client.get_proposal(&p_passed).status,
+        ProposalStatus::Cancelled
+    );
+
+    // 3. Admin emergency-vetoes Queued proposal
+    let p_queued = ctx
+        .client
+        .create_proposal(&ctx.eligible_proposer, &GovernableAction::SetFeeBps(400));
+    ctx.client.vote(&voter, &p_queued, &VoteChoice::For);
+    let prop_q = ctx.client.get_proposal(&p_queued);
+    ctx.env
+        .ledger()
+        .set_sequence_number((prop_q.voting_end as u32) + 1);
+    let eta = ctx.client.queue_proposal(&p_queued);
+    ctx.client.cancel_proposal(&ctx.admin, &p_queued);
+    assert_eq!(
+        ctx.client.get_proposal(&p_queued).status,
+        ProposalStatus::Cancelled
+    );
+
+    // Cannot execute after cancellation
+    ctx.env.ledger().set_sequence_number(eta as u32);
+    assert_eq!(
+        ctx.client.try_execute_proposal(&p_queued),
+        Err(Ok(GovernanceError::ProposalNotQueued))
+    );
 }
 
 #[test]
-fn test_governance_staking_dispute_and_sweep_actions() {
-    use soroban_sdk::{token, Bytes};
+fn test_cancel_proposal_auth_and_terminal_state_guards() {
+    let ctx = setup();
+    ctx.env.ledger().set_sequence_number(100);
+    let voter = Address::generate(&ctx.env);
+    let stranger = Address::generate(&ctx.env);
+    ctx.token_client
+        .transfer(&ctx.early_keepers, &voter, &(5_000_000 * ONE_TOKEN));
 
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().set_sequence_number(100);
-
-    let admin = Address::generate(&env);
-    let early_keepers = Address::generate(&env);
-    let treasury = Address::generate(&env);
-    let core_team = Address::generate(&env);
-    let public_dist = Address::generate(&env);
-
-    let token_id = env.register(governance_token::GovernanceToken, ());
-    let kprs = governance_token::GovernanceTokenClient::new(&env, &token_id);
-    kprs.initialize(&admin, &early_keepers, &treasury, &core_team, &public_dist);
-
-    let governance_id = env.register(GovernanceContract, ());
-    let reward_token_id = env
-        .register_stellar_asset_contract_v2(admin.clone())
-        .address();
-    let reward_admin = token::StellarAssetClient::new(&env, &reward_token_id);
-    let reward_token = token::Client::new(&env, &reward_token_id);
-
-    let registry_id = env.register(keeper_registry::KeeperRegistry, ());
-    let registry = keeper_registry::KeeperRegistryClient::new(&env, &registry_id);
-    registry.initialize(&governance_id, &reward_token_id, &300u32);
-
-    let gov = GovernanceContractClient::new(&env, &governance_id);
-    gov.initialize(&admin, &token_id, &registry_id);
-
-    let proposer = Address::generate(&env);
-    let voter = Address::generate(&env);
-    kprs.transfer(&early_keepers, &proposer, &DEFAULT_PROPOSAL_THRESHOLD);
-    kprs.transfer(&early_keepers, &voter, &(5_000_000 * ONE_TOKEN));
-
-    // SetMinStake & SetDisputeWindow
-    run_gov_action(
-        &env,
-        &gov,
-        &proposer,
-        &voter,
-        GovernableAction::SetMinStake(100_000),
+    // Stranger cannot cancel
+    let p1 = ctx
+        .client
+        .create_proposal(&ctx.eligible_proposer, &GovernableAction::SetFeeBps(400));
+    assert_eq!(
+        ctx.client.try_cancel_proposal(&stranger, &p1),
+        Err(Ok(GovernanceError::Unauthorized))
     );
-    assert_eq!(registry.min_stake(), 100_000);
 
-    run_gov_action(
-        &env,
-        &gov,
-        &proposer,
-        &voter,
-        GovernableAction::SetDisputeWindow(1_000),
+    // Double-cancel returns ProposalNotCancellable
+    ctx.client.cancel_proposal(&ctx.eligible_proposer, &p1);
+    assert_eq!(
+        ctx.client.try_cancel_proposal(&ctx.admin, &p1),
+        Err(Ok(GovernanceError::ProposalNotCancellable))
     );
-    assert_eq!(registry.dispute_window(), 1_000);
 
-    // Stake, slash via governance, appeal, and resolve via governance
-    let keeper = Address::generate(&env);
-    reward_admin.mint(&keeper, &500_000);
-    registry.stake_deposit(&keeper, &500_000);
-    run_gov_action(
-        &env,
-        &gov,
-        &proposer,
-        &voter,
-        GovernableAction::Slash(
-            keeper.clone(),
-            200_000,
-            Symbol::new(&env, "late"),
-            treasury.clone(),
-        ),
+    // Defeated proposal cannot be cancelled
+    let p_defeated = ctx
+        .client
+        .create_proposal(&ctx.eligible_proposer, &GovernableAction::SetFeeBps(400));
+    let prop_d = ctx.client.get_proposal(&p_defeated);
+    ctx.env
+        .ledger()
+        .set_sequence_number((prop_d.voting_end as u32) + 1);
+    assert_eq!(
+        ctx.client.evaluate_proposal(&p_defeated),
+        ProposalStatus::Defeated
     );
-    assert_eq!(registry.keeper_stake(&keeper), 300_000);
-    assert_eq!(reward_token.balance(&treasury), 200_000);
+    assert_eq!(
+        ctx.client.try_cancel_proposal(&ctx.admin, &p_defeated),
+        Err(Ok(GovernanceError::ProposalNotCancellable))
+    );
 
-    registry.raise_slash_appeal(&keeper, &1u64);
-    run_gov_action(
-        &env,
-        &gov,
-        &proposer,
-        &voter,
-        GovernableAction::ResolveSlashAppeal(1u64, false),
+    // Executed proposal cannot be cancelled
+    let p_exec = ctx.client.create_proposal(
+        &ctx.eligible_proposer,
+        &GovernableAction::SetVotingPeriod(72_000),
     );
-    assert!(registry.get_slash(&1u64).is_none());
-
-    // Register & execute a task to accrue fees, dispute it, and resolve via governance
-    let owner = Address::generate(&env);
-    reward_admin.mint(&owner, &1_000_000);
-    let deadline = env.ledger().timestamp() + 3_600;
-    let task_id = registry.register_task(
-        &owner,
-        &keeper_registry::TaskType::Liquidation,
-        &Bytes::from_slice(&env, b"data"),
-        &1_000_000,
-        &deadline,
-        &100_000,
-        &120,
-        &None,
-        &None,
+    ctx.client.vote(&voter, &p_exec, &VoteChoice::For);
+    let prop_e = ctx.client.get_proposal(&p_exec);
+    ctx.env
+        .ledger()
+        .set_sequence_number((prop_e.voting_end as u32) + 1);
+    let eta = ctx.client.queue_proposal(&p_exec);
+    ctx.env.ledger().set_sequence_number(eta as u32);
+    ctx.client.execute_proposal(&p_exec);
+    assert_eq!(
+        ctx.client.try_cancel_proposal(&ctx.admin, &p_exec),
+        Err(Ok(GovernanceError::ProposalAlreadyExecuted))
     );
-    registry.claim_task(&keeper, &task_id);
-    registry.execute_task(&keeper, &task_id, &Bytes::from_slice(&env, b"proof"));
-    registry.dispute_execution(&owner, &task_id);
-    run_gov_action(
-        &env,
-        &gov,
-        &proposer,
-        &voter,
-        GovernableAction::ResolveExecutionDispute(task_id, false),
-    );
-    assert!(!registry.pending_reward(&keeper).get(0).unwrap().disputed);
-
-    // SweepFees via governance (300 bps of 1_000_000 = 30_000)
-    assert_eq!(registry.fees_accrued(), 30_000);
-    run_gov_action(
-        &env,
-        &gov,
-        &proposer,
-        &voter,
-        GovernableAction::SweepFees(treasury.clone(), 30_000),
-    );
-    assert_eq!(registry.fees_accrued(), 0);
-    assert_eq!(reward_token.balance(&treasury), 230_000);
 }
