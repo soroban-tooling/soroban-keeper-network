@@ -259,81 +259,171 @@ fn test_upgrade_by_non_admin_fails() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// extend_deadline archival safety & boundary tests (issue #994)
+// Permissionless TTL renewal helpers (issue #1013)
 // ─────────────────────────────────────────────────────────────────────────────
 
-#[test]
-fn test_extend_deadline_boundary_rejects_past_and_overflow() {
-    use soroban_sdk::testutils::Ledger as _;
-
-    let s = setup();
-    let initial_deadline = s.env.ledger().timestamp() + 100;
-    let id = s.registry.register_task(
-        &s.admin,
-        &crate::TaskType::Custom,
+fn register_task_with_ttl(
+    s: &TestSetup,
+    owner: &Address,
+    reward: i128,
+    deadline: u64,
+    ttl_ledgers: u32,
+) -> u64 {
+    s.registry.register_task(
+        owner,
+        &crate::TaskType::Liquidation,
         &calldata(&s.env),
-        &1_000_000i128,
-        &initial_deadline,
-        &DEFAULT_TTL_LEDGERS,
+        &reward,
+        &deadline,
+        &ttl_ledgers,
         &120u32,
         &None,
         &None,
-    );
+    )
+}
 
-    // Move current timestamp well past initial_deadline.
-    let now = initial_deadline + 1_000;
-    s.env.ledger().set_timestamp(now);
+#[test]
+fn test_renew_task_ttl_keeps_active_tasks_alive_without_mutation() {
+    let s = setup();
+    let owner = Address::generate(&s.env);
+    let keeper = Address::generate(&s.env);
+    let token = token::StellarAssetClient::new(&s.env, &s.token_id);
+    token.mint(&owner, &2_000i128);
 
-    // Strictly > task.deadline but == current timestamp must fail with DeadlinePassed.
+    let ttl = 200_000u32;
+    let deadline = s.env.ledger().timestamp() + 10_000;
+    let pending_id = register_task_with_ttl(&s, &owner, 1_000, deadline, ttl);
+    let claimed_id = register_task_with_ttl(&s, &owner, 1_000, deadline, ttl);
+    s.registry.claim_task(&keeper, &claimed_id);
+
+    let pending_before = s.registry.get_task(&pending_id);
+    let claimed_before = s.registry.get_task(&claimed_id);
+
+    // Advance most of the way through the initial task TTL window.
+    advance(&s.env, 150_000, 0);
+    s.registry.renew_task_ttl(&pending_id);
+    s.registry.renew_task_ttl(&claimed_id);
+
+    // Advance past the original TTL window (150_000 + 60_000 = 210_000 > 200_000).
+    // Without the renewals above, both task entries would have archived.
+    advance(&s.env, 60_000, 0);
+
+    let pending_after = s.registry.get_task(&pending_id);
+    let claimed_after = s.registry.get_task(&claimed_id);
+    assert_eq!(pending_after, pending_before);
+    assert_eq!(claimed_after, claimed_before);
+}
+
+#[test]
+fn test_renew_task_ttl_rejects_terminal_and_missing_tasks() {
+    let s = setup();
+    let owner = Address::generate(&s.env);
+    let keeper = Address::generate(&s.env);
+    let token = token::StellarAssetClient::new(&s.env, &s.token_id);
+    token.mint(&owner, &3_000i128);
+
+    let deadline = s.env.ledger().timestamp() + 100;
+    let cancelled_id = register_task_with_ttl(&s, &owner, 1_000, deadline, 200_000);
+    let executed_id = register_task_with_ttl(&s, &owner, 1_000, deadline, 200_000);
+    let expired_id = register_task_with_ttl(&s, &owner, 1_000, deadline, 200_000);
+
+    s.registry.cancel_task(&owner, &cancelled_id);
+    s.registry.claim_task(&keeper, &executed_id);
+    s.registry
+        .execute_task(&keeper, &executed_id, &soroban_sdk::Bytes::new(&s.env));
+
+    advance(&s.env, 100, 101);
+    s.registry.expire_task(&expired_id);
+
     assert_eq!(
-        s.registry.try_extend_deadline(&s.admin, &id, &now),
-        Err(Ok(KeeperError::DeadlinePassed))
+        s.registry.try_renew_task_ttl(&cancelled_id),
+        Err(Ok(KeeperError::InvalidTaskStatus))
     );
-    // Strictly > task.deadline but < current timestamp must fail with DeadlinePassed.
     assert_eq!(
-        s.registry.try_extend_deadline(&s.admin, &id, &(now - 1)),
-        Err(Ok(KeeperError::DeadlinePassed))
+        s.registry.try_renew_task_ttl(&executed_id),
+        Err(Ok(KeeperError::InvalidTaskStatus))
     );
-    // Extreme future timestamp overflowing u32 TTL must fail with ArithmeticOverflow.
     assert_eq!(
-        s.registry.try_extend_deadline(&s.admin, &id, &u64::MAX),
-        Err(Ok(KeeperError::ArithmeticOverflow))
+        s.registry.try_renew_task_ttl(&expired_id),
+        Err(Ok(KeeperError::InvalidTaskStatus))
+    );
+    assert_eq!(
+        s.registry.try_renew_task_ttl(&999u64),
+        Err(Ok(KeeperError::TaskNotFound))
     );
 }
 
 #[test]
-fn test_extend_deadline_survives_past_initial_ttl_and_expires_cleanly() {
-    let s = setup_with_ttl_cap(10_000_000);
-    let initial_deadline = s.env.ledger().timestamp() + 3_600;
-    let id = s.registry.register_task(
-        &s.admin,
-        &crate::TaskType::Custom,
-        &calldata(&s.env),
-        &1_000_000i128,
-        &initial_deadline,
-        &DEFAULT_TTL_LEDGERS,
-        &120u32,
-        &None,
-        &None,
+fn test_renew_keeper_ttl_keeps_entries_alive_past_initial_window() {
+    let s = setup();
+    let owner = Address::generate(&s.env);
+    let keeper = Address::generate(&s.env);
+    let token = token::StellarAssetClient::new(&s.env, &s.token_id);
+    token.mint(&owner, &5_000i128);
+    token.mint(&keeper, &1_000i128);
+
+    // Create KeeperStake and UnbondRequest.
+    s.registry.stake_deposit(&keeper, &1_000i128);
+    s.registry.initiate_unbond(&keeper, &200i128);
+
+    // Create KeeperReward and ReputationRecord via an immediate-payout task.
+    let deadline = s.env.ledger().timestamp() + 10_000;
+    let task_immediate = register_task_with_ttl(&s, &owner, 1_000, deadline, 200_000);
+    s.registry.claim_task(&keeper, &task_immediate);
+    s.registry
+        .execute_task(&keeper, &task_immediate, &soroban_sdk::Bytes::new(&s.env));
+
+    // Create PendingReward via a dispute-window task.
+    s.registry.set_dispute_window(&s.admin, &1_000u32);
+    let task_pending = register_task_with_ttl(&s, &owner, 1_000, deadline, 200_000);
+    s.registry.claim_task(&keeper, &task_pending);
+    s.registry
+        .execute_task(&keeper, &task_pending, &soroban_sdk::Bytes::new(&s.env));
+
+    // Cross the renewal threshold for balance/stake entries.
+    advance(
+        &s.env,
+        KEEPER_BALANCE_BUMP_LEDGERS - KEEPER_BALANCE_BUMP_THRESHOLD + 1_000,
+        0,
     );
 
-    let initial_ttl = s.registry.get_task(&id).ttl_ledgers;
-    // Extend far enough that required_ttl_ledgers exceeds initial_ttl (100_000 ledgers).
-    let delta_secs = (initial_ttl as u64 + 50_000) * 5;
-    let new_deadline = s.env.ledger().timestamp() + delta_secs;
-    s.registry.extend_deadline(&s.admin, &id, &new_deadline);
+    let keys = [
+        DataKey::KeeperReward(keeper.clone()),
+        DataKey::KeeperStake(keeper.clone()),
+        DataKey::UnbondRequest(keeper.clone()),
+        DataKey::PendingReward(keeper.clone()),
+    ];
+    for key in &keys {
+        let ttl_before = s.env.as_contract(&s.registry.address, || {
+            s.env.storage().persistent().get_ttl(key)
+        });
+        assert!(ttl_before < KEEPER_BALANCE_BUMP_THRESHOLD);
+    }
 
-    let updated = s.registry.get_task(&id);
-    assert!(updated.ttl_ledgers > initial_ttl);
+    s.registry.renew_keeper_ttl(&keeper);
 
-    // Keep the contract instance alive and advance past the initial TTL window
-    // and past the new deadline so only the refreshed Task TTL prevents archival.
-    s.env.as_contract(&s.registry.address, || {
-        s.env.storage().instance().extend_ttl(9_000_000, 9_500_000)
-    });
-    advance(&s.env, initial_ttl + 10_000, delta_secs + 1);
+    for key in &keys {
+        let ttl_after = s.env.as_contract(&s.registry.address, || {
+            s.env.storage().persistent().get_ttl(key)
+        });
+        assert!(ttl_after > KEEPER_BALANCE_BUMP_LEDGERS - 1_000);
+    }
 
-    assert_eq!(s.registry.get_task(&id).deadline, new_deadline);
-    s.registry.expire_task(&id);
-    assert_eq!(s.registry.get_task(&id).status, crate::TaskStatus::Expired);
+    // Advance past the original TTL window and verify every entry is still readable.
+    advance(&s.env, KEEPER_BALANCE_BUMP_LEDGERS - 1_000, 0);
+    assert_eq!(s.registry.keeper_stake(&keeper), 800i128);
+    assert!(s.registry.keeper_balance(&keeper) > 0);
+    assert!(s.registry.pending_unbond(&keeper).is_some());
+    assert!(!s.registry.pending_reward(&keeper).is_empty());
+    assert_eq!(s.registry.keeper_reputation(&keeper).successes, 2u64);
+}
+
+#[test]
+fn test_renew_keeper_ttl_noop_when_entries_absent() {
+    let s = setup();
+    let fresh = Address::generate(&s.env);
+
+    assert_eq!(s.registry.try_renew_keeper_ttl(&fresh), Ok(Ok(())));
+    assert_eq!(s.registry.keeper_stake(&fresh), 0i128);
+    assert_eq!(s.registry.keeper_balance(&fresh), 0i128);
 }

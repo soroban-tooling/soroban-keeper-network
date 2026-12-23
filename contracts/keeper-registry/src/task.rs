@@ -569,4 +569,26 @@ impl KeeperRegistry {
         emit_rewards_withdrawn(&e, &keeper, balance);
         Ok(balance)
     }
+
+    // ── renew_task_ttl ───────────────────────────────────────────────────────
+    //
+    // Permissionless: any caller can extend the instance and persistent TTL of
+    // an active (`Pending` or `Claimed`) task without altering any task fields.
+    // Terminal tasks are rejected with `InvalidTaskStatus`.
+
+    pub fn renew_task_ttl(e: Env, task_id: u64) -> Result<(), KeeperError> {
+        let task = load_task(&e, task_id)?;
+        match task.status {
+            TaskStatus::Pending | TaskStatus::Claimed => {}
+            _ => return Err(KeeperError::InvalidTaskStatus),
+        }
+
+        bump_instance(&e);
+        e.storage().persistent().extend_ttl(
+            &DataKey::Task(task_id),
+            task.ttl_ledgers,
+            task.ttl_ledgers,
+        );
+        Ok(())
+    }
 }

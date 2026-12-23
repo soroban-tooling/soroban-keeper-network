@@ -642,4 +642,34 @@ impl KeeperRegistry {
         emit_execution_dispute_resolved(&e, task_id, uphold_dispute);
         Ok(())
     }
+
+    // ── renew_keeper_ttl ─────────────────────────────────────────────────────
+    //
+    // Permissionless: any caller can extend the instance TTL and the persistent
+    // TTL of any existing keeper bookkeeping entries (`KeeperReward`,
+    // `KeeperStake`, `UnbondRequest`, `PendingReward`, and `ReputationRecord`)
+    // without modifying their stored values. Missing entries are safely ignored.
+
+    pub fn renew_keeper_ttl(e: Env, keeper: Address) -> Result<(), KeeperError> {
+        require_initialized(&e)?;
+        bump_instance(&e);
+
+        let keys = [
+            DataKey::KeeperReward(keeper.clone()),
+            DataKey::KeeperStake(keeper.clone()),
+            DataKey::UnbondRequest(keeper.clone()),
+            DataKey::PendingReward(keeper.clone()),
+        ];
+        for key in &keys {
+            if e.storage().persistent().has(key) {
+                e.storage().persistent().extend_ttl(
+                    key,
+                    KEEPER_BALANCE_BUMP_THRESHOLD,
+                    KEEPER_BALANCE_BUMP_LEDGERS,
+                );
+            }
+        }
+        crate::reputation::renew_reputation_ttl(&e, &keeper);
+        Ok(())
+    }
 }
