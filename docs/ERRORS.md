@@ -130,3 +130,38 @@ Source: [`contracts/governance/src/errors.rs`](../contracts/governance/src/error
 | `12` | `QuorumNotMet` | Total votes cast did not reach the required quorum basis points of total supply. | `evaluate_proposal`, `queue_proposal`, `execute_proposal` | Do not retry; the proposal failed quorum. |
 | `13` | `AlreadyExecuted` | `execute_proposal` was called on a proposal that has already been executed. | `execute_proposal` | Treat as already completed; do not retry. |
 | `14` | `TokenTransferFailed` | A governance token transfer or balance interaction failed during proposal lifecycle handling. | `create_proposal`, `execute_proposal` | Verify token contract state, balances, and approvals before retrying. |
+
+---
+
+## Condition Contracts (E25)
+
+### Oracle Deviation (`DeviationError`)
+
+Source: [`contracts/conditions/oracle-deviation/src/lib.rs`](../contracts/conditions/oracle-deviation/src/lib.rs)
+
+| Code | Variant | Meaning |
+| ---: | --- | --- |
+| `1` | `AlreadyInitialized` | Condition contract has already been initialized. |
+| `2` | `InvalidBasisPoints` | Configured deviation basis points are invalid. |
+| `3` | `InvalidMaxAge` | Configured maximum oracle price age is invalid. |
+| `4` | `PriceUnavailable` | Oracle did not return a usable price. |
+| `5` | `NotInitialized` | Condition contract has not been initialized. |
+
+### Price Threshold (`ConditionError`)
+
+Source: [`contracts/conditions/price-threshold/src/lib.rs`](../contracts/conditions/price-threshold/src/lib.rs)
+
+| Code | Variant | Meaning |
+| ---: | --- | --- |
+| `1` | `NotInitialized` | Condition contract has not been initialized. |
+| `2` | `OracleCallFailed` | Oracle call failed or returned invalid data. |
+| `3` | `StalePriceData` | Oracle price data exceeded its staleness threshold. |
+
+### Time Window (`ConditionError`)
+
+Source: [`contracts/conditions/time-window/src/lib.rs`](../contracts/conditions/time-window/src/lib.rs)
+
+| Code | Variant | Meaning |
+| ---: | --- | --- |
+| `1` | `AlreadyInitialized` | Condition contract has already been initialized (immutable config). |
+| `2` | `InvalidWindow` | `end` must be strictly greater than `start`. |
