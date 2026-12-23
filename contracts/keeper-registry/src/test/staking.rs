@@ -496,6 +496,9 @@ fn test_resolve_slash_appeal_upheld_refunds_and_restores_stake() {
     let slash_id = s
         .registry
         .slash(&s.admin, &keeper, &200, &symbol_short!("fraud"), &treasury);
+    let record = s.registry.get_slash(&slash_id).unwrap();
+    assert_eq!(record.from_unbond, 0);
+    assert_eq!(record.unbond_unlock_ledger, None);
     s.registry.raise_slash_appeal(&keeper, &slash_id);
 
     // The admin must fund the refund itself (the contract no longer holds
@@ -506,8 +509,113 @@ fn test_resolve_slash_appeal_upheld_refunds_and_restores_stake() {
     s.registry.resolve_slash_appeal(&s.admin, &slash_id, &true);
 
     assert_eq!(s.registry.keeper_stake(&keeper), 1_000);
+    assert_eq!(s.registry.pending_unbond(&keeper), None);
     // The record is removed once resolved.
     assert_eq!(s.registry.get_slash(&slash_id), None);
+}
+
+#[test]
+fn test_resolve_slash_appeal_upheld_restores_partial_unbond_and_preserves_unlock_ledger() {
+    let s = setup();
+    let keeper = staked_keeper(&s, 1_000);
+    let treasury = Address::generate(&s.env);
+
+    s.registry.initiate_unbond(&keeper, &800i128);
+    let original_unlock_ledger = s.registry.pending_unbond(&keeper).unwrap().unlock_ledger;
+
+    // Slashes all 200 bonded stake plus 300 from the pending unbond, leaving 500 unbonding.
+    let slash_id = s
+        .registry
+        .slash(&s.admin, &keeper, &500, &symbol_short!("fraud"), &treasury);
+    let record = s.registry.get_slash(&slash_id).unwrap();
+    assert_eq!(record.amount, 500);
+    assert_eq!(record.from_unbond, 300);
+    assert_eq!(record.unbond_unlock_ledger, Some(original_unlock_ledger));
+    assert_eq!(s.registry.keeper_stake(&keeper), 0);
+    assert_eq!(s.registry.pending_unbond(&keeper).unwrap().amount, 500);
+
+    s.registry.raise_slash_appeal(&keeper, &slash_id);
+    token::StellarAssetClient::new(&s.env, &s.token_id).mint(&s.admin, &500);
+    s.registry.resolve_slash_appeal(&s.admin, &slash_id, &true);
+
+    assert_eq!(s.registry.keeper_stake(&keeper), 200);
+    let restored = s.registry.pending_unbond(&keeper).unwrap();
+    assert_eq!(restored.amount, 800);
+    assert_eq!(restored.unlock_ledger, original_unlock_ledger);
+
+    // Keeper can withdraw the full restored 800 right at the original unlock_ledger.
+    let current_ledger = s.env.ledger().sequence();
+    advance(&s.env, original_unlock_ledger - current_ledger, 0);
+    assert_eq!(s.registry.withdraw_stake(&keeper), 800);
+}
+
+#[test]
+fn test_resolve_slash_appeal_upheld_restores_full_unbond_and_preserves_unlock_ledger() {
+    let s = setup();
+    let keeper = staked_keeper(&s, 800);
+    let treasury = Address::generate(&s.env);
+
+    s.registry.initiate_unbond(&keeper, &800i128);
+    let original_unlock_ledger = s.registry.pending_unbond(&keeper).unwrap().unlock_ledger;
+
+    // Slashes the entire pending unbond so UnbondRequest is removed cleanly.
+    let slash_id = s
+        .registry
+        .slash(&s.admin, &keeper, &800, &symbol_short!("fraud"), &treasury);
+    let record = s.registry.get_slash(&slash_id).unwrap();
+    assert_eq!(record.amount, 800);
+    assert_eq!(record.from_unbond, 800);
+    assert_eq!(record.unbond_unlock_ledger, Some(original_unlock_ledger));
+    assert_eq!(s.registry.pending_unbond(&keeper), None);
+
+    s.registry.raise_slash_appeal(&keeper, &slash_id);
+    token::StellarAssetClient::new(&s.env, &s.token_id).mint(&s.admin, &800);
+    s.registry.resolve_slash_appeal(&s.admin, &slash_id, &true);
+
+    assert_eq!(s.registry.keeper_stake(&keeper), 0);
+    let restored = s.registry.pending_unbond(&keeper).unwrap();
+    assert_eq!(restored.amount, 800);
+    assert_eq!(restored.unlock_ledger, original_unlock_ledger);
+
+    let current_ledger = s.env.ledger().sequence();
+    advance(&s.env, original_unlock_ledger - current_ledger, 0);
+    assert_eq!(s.registry.withdraw_stake(&keeper), 800);
+}
+
+#[test]
+fn test_resolve_slash_appeal_upheld_with_conflicting_newer_unbond_credits_keeper_stake() {
+    let s = setup();
+    let keeper = staked_keeper(&s, 1_000);
+    let treasury = Address::generate(&s.env);
+
+    s.registry.initiate_unbond(&keeper, &500i128);
+    let old_unlock_ledger = s.registry.pending_unbond(&keeper).unwrap().unlock_ledger;
+
+    let slash_id = s.registry.slash(
+        &s.admin,
+        &keeper,
+        &1_000,
+        &symbol_short!("fraud"),
+        &treasury,
+    );
+    assert_eq!(s.registry.pending_unbond(&keeper), None);
+
+    // Keeper deposits new stake and opens a newer UnbondRequest on a later ledger.
+    advance(&s.env, 5, 0);
+    let token_client = token::StellarAssetClient::new(&s.env, &s.token_id);
+    token_client.mint(&keeper, &400);
+    s.registry.stake_deposit(&keeper, &400);
+    s.registry.initiate_unbond(&keeper, &300i128);
+    let newer_unbond = s.registry.pending_unbond(&keeper).unwrap();
+    assert!(newer_unbond.unlock_ledger > old_unlock_ledger);
+
+    s.registry.raise_slash_appeal(&keeper, &slash_id);
+    token_client.mint(&s.admin, &1_000);
+    s.registry.resolve_slash_appeal(&s.admin, &slash_id, &true);
+
+    // Newer unbond request stays untouched; full 1_000 goes to KeeperStake.
+    assert_eq!(s.registry.pending_unbond(&keeper), Some(newer_unbond));
+    assert_eq!(s.registry.keeper_stake(&keeper), 1_100);
 }
 
 #[test]

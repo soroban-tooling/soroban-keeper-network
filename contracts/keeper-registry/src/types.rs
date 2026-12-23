@@ -227,6 +227,13 @@ pub struct SlashHistory {
 pub struct SlashRecord {
     pub keeper: Address,
     pub amount: i128,
+    /// Portion of `amount` seized from a pending `UnbondRequest` (0 when
+    /// `KeeperStake` alone covered the slash).
+    pub from_unbond: i128,
+    /// Original `unlock_ledger` of the pending `UnbondRequest` when
+    /// `from_unbond > 0`, so an overturned appeal restores unbonding funds
+    /// without resetting `UNBOND_DELAY_LEDGERS`.
+    pub unbond_unlock_ledger: Option<u32>,
     pub reason: Symbol,
     /// Ledger sequence the slash occurred at — the appeal window is
     /// `DISPUTE_WINDOW_LEDGERS` from this value.

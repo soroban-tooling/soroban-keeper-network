@@ -232,13 +232,14 @@ impl KeeperRegistry {
         let from_unbond = amount
             .checked_sub(from_stake)
             .ok_or(KeeperError::ArithmeticOverflow)?;
-        if from_unbond > 0 {
+        let unbond_unlock_ledger = if from_unbond > 0 {
             // from_unbond > 0 implies total_slashable > current_stake, which
             // implies pending_unbond_amount > 0, which implies pending_unbond
             // is Some — but per issue #441's no-panicking-expects discipline,
             // this still returns a typed error rather than asserting it,
             // exactly like dispute_execution's credits.get(index) above.
             let mut request = pending_unbond.ok_or(KeeperError::ArithmeticOverflow)?;
+            let unlock_ledger = request.unlock_ledger;
             let remaining_unbond = request
                 .amount
                 .checked_sub(from_unbond)
@@ -254,12 +255,17 @@ impl KeeperRegistry {
                     KEEPER_BALANCE_BUMP_LEDGERS,
                 );
             }
-        }
+            Some(unlock_ledger)
+        } else {
+            None
+        };
 
         let slash_id = next_slash_id(&e);
         let record = SlashRecord {
             keeper: keeper.clone(),
             amount,
+            from_unbond,
+            unbond_unlock_ledger,
             reason: reason.clone(),
             ledger: e.ledger().sequence(),
             appealed: false,
@@ -395,17 +401,68 @@ impl KeeperRegistry {
         e.storage().persistent().remove(&record_key);
 
         if uphold_appeal {
-            let stake_key = DataKey::KeeperStake(record.keeper.clone());
-            let current = keeper_stake_of(&e, &record.keeper);
-            let restored = current
-                .checked_add(record.amount)
+            let mut stake_restore = record
+                .amount
+                .checked_sub(record.from_unbond)
                 .ok_or(KeeperError::ArithmeticOverflow)?;
-            e.storage().persistent().set(&stake_key, &restored);
-            e.storage().persistent().extend_ttl(
-                &stake_key,
-                KEEPER_BALANCE_BUMP_THRESHOLD,
-                KEEPER_BALANCE_BUMP_LEDGERS,
-            );
+
+            if record.from_unbond > 0 {
+                let unbond_key = DataKey::UnbondRequest(record.keeper.clone());
+                let existing_unbond: Option<UnbondRequest> =
+                    e.storage().persistent().get(&unbond_key);
+
+                match (record.unbond_unlock_ledger, existing_unbond) {
+                    (Some(unlock_ledger), None) => {
+                        let restored_request = UnbondRequest {
+                            amount: record.from_unbond,
+                            unlock_ledger,
+                        };
+                        e.storage().persistent().set(&unbond_key, &restored_request);
+                        e.storage().persistent().extend_ttl(
+                            &unbond_key,
+                            KEEPER_BALANCE_BUMP_THRESHOLD,
+                            KEEPER_BALANCE_BUMP_LEDGERS,
+                        );
+                    }
+                    (Some(unlock_ledger), Some(mut current_unbond))
+                        if current_unbond.unlock_ledger == unlock_ledger =>
+                    {
+                        current_unbond.amount = current_unbond
+                            .amount
+                            .checked_add(record.from_unbond)
+                            .ok_or(KeeperError::ArithmeticOverflow)?;
+                        e.storage().persistent().set(&unbond_key, &current_unbond);
+                        e.storage().persistent().extend_ttl(
+                            &unbond_key,
+                            KEEPER_BALANCE_BUMP_THRESHOLD,
+                            KEEPER_BALANCE_BUMP_LEDGERS,
+                        );
+                    }
+                    _ => {
+                        // A conflicting newer UnbondRequest is already active
+                        // (or no original unlock_ledger was recorded); return
+                        // the unbonded portion to KeeperStake rather than
+                        // overwriting or extending the newer request's delay.
+                        stake_restore = stake_restore
+                            .checked_add(record.from_unbond)
+                            .ok_or(KeeperError::ArithmeticOverflow)?;
+                    }
+                }
+            }
+
+            if stake_restore > 0 {
+                let stake_key = DataKey::KeeperStake(record.keeper.clone());
+                let current = keeper_stake_of(&e, &record.keeper);
+                let restored = current
+                    .checked_add(stake_restore)
+                    .ok_or(KeeperError::ArithmeticOverflow)?;
+                e.storage().persistent().set(&stake_key, &restored);
+                e.storage().persistent().extend_ttl(
+                    &stake_key,
+                    KEEPER_BALANCE_BUMP_THRESHOLD,
+                    KEEPER_BALANCE_BUMP_LEDGERS,
+                );
+            }
 
             reward_token(&e)?.transfer(&admin, &e.current_contract_address(), &record.amount);
         }
