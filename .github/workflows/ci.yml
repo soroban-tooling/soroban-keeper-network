@@ -177,6 +177,34 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      - name: Build release WASM (keeper-governance)
+        run: |
+          cargo build --locked --release \
+            --target wasm32-unknown-unknown \
+            --package keeper-governance
+
+      - name: Upload keeper-governance WASM artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: keeper-governance-wasm
+          path: target/wasm32-unknown-unknown/release/keeper_governance.wasm
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Build release WASM (governance-token)
+        run: |
+          cargo build --locked --release \
+            --target wasm32-unknown-unknown \
+            --package governance-token
+
+      - name: Upload governance-token WASM artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: governance-token-wasm
+          path: target/wasm32-unknown-unknown/release/governance_token.wasm
+          retention-days: 14
+          if-no-files-found: error
+
   # ───────────────────────────────────────────────────────────────────────────
   # ADVISORY — clippy. Findings appear as inline PR annotations.
   # ───────────────────────────────────────────────────────────────────────────
@@ -296,11 +324,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Download keeper-registry WASM artifact
+      - name: Download WASM artifacts
         uses: actions/download-artifact@v8
         with:
-          name: keeper-registry-wasm
+          pattern: "*-wasm"
           path: wasm
+          merge-multiple: true
 
       - name: Download treasury WASM artifact
         uses: actions/download-artifact@v8
@@ -321,19 +350,13 @@ jobs:
           # bulk-memory and sign-extension instructions. wasm-opt rejects both
           # unless the features are enabled explicitly, so these flags are
           # required, not tuning. `stellar contract optimize` passes the same set.
-          WASM_OPT_FLAGS="-Oz --strip-debug --enable-bulk-memory --enable-sign-ext --enable-mutable-globals"
+          for name in keeper_registry keeper_governance governance_token; do
+            wasm-opt -Oz --strip-debug \
+              --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
+              "wasm/${name}.wasm" -o "optimized-${name}.wasm"
+          done
 
-          RAW_REG=wasm/keeper_registry.wasm
-          OPT_REG=keeper_registry.optimized.wasm
-          wasm-opt $WASM_OPT_FLAGS "$RAW_REG" -o "$OPT_REG"
-          raw_reg_bytes=$(stat -c%s "$RAW_REG")
-          opt_reg_bytes=$(stat -c%s "$OPT_REG")
-
-          RAW_TREAS=wasm/keeper_treasury.wasm
-          OPT_TREAS=keeper_treasury.optimized.wasm
-          wasm-opt $WASM_OPT_FLAGS "$RAW_TREAS" -o "$OPT_TREAS"
-          raw_treas_bytes=$(stat -c%s "$RAW_TREAS")
-          opt_treas_bytes=$(stat -c%s "$OPT_TREAS")
+          opt_bytes=$(stat -c%s optimized-keeper_registry.wasm)
 
           # Baseline is the last-known-good optimized size, committed at
           # .github/wasm-size-baseline.txt (see docs/CI.md for the update
@@ -356,14 +379,16 @@ jobs:
             echo
             echo "| Contract | Build | Bytes | KiB |"
             echo "|----------|-------|-------|-----|"
-            printf '| `keeper-registry` | release | %s | %s |\n' "$raw_reg_bytes" "$((raw_reg_bytes / 1024))"
-            printf '| `keeper-registry` | release + wasm-opt -Oz | %s | %s |\n' "$opt_reg_bytes" "$((opt_reg_bytes / 1024))"
-            printf '| `keeper-treasury` | release | %s | %s |\n' "$raw_treas_bytes" "$((raw_treas_bytes / 1024))"
-            printf '| `keeper-treasury` | release + wasm-opt -Oz | %s | %s |\n' "$opt_treas_bytes" "$((opt_treas_bytes / 1024))"
+            for name in keeper_registry keeper_governance governance_token; do
+              raw_bytes=$(stat -c%s "wasm/${name}.wasm")
+              opt_bytes=$(stat -c%s "optimized-${name}.wasm")
+              printf '| `%s.wasm` | release | %s | %s |\n' "$name" "$raw_bytes" "$((raw_bytes / 1024))"
+              printf '| `%s.wasm` | release + wasm-opt -Oz | %s | %s |\n' "$name" "$opt_bytes" "$((opt_bytes / 1024))"
+            done
             echo
-            echo "The optimized figure is what actually gets deployed to the network."
+            echo "The optimized figures are what actually gets deployed to the network."
             echo
-            printf '`keeper-registry` baseline (`.github/wasm-size-baseline.txt`): **%s bytes**. Delta: **%+d bytes (%+d.%d%%)**.\n' \
+            printf 'Baseline (`.github/wasm-size-baseline.txt`, `keeper_registry.wasm`): **%s bytes**. Delta: **%+d bytes (%+d.%d%%)**.\n' \
               "$baseline_bytes" "$delta" "$delta_pct_whole" "$delta_pct_frac"
             echo
             printf '`keeper-treasury` target threshold: **%s bytes**. Delta: **%+d bytes**.\n' \
