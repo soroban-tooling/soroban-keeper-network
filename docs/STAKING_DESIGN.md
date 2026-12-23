@@ -258,6 +258,20 @@ already transferred. This keeps the invariant that a completed `slash` call
 has exactly one well-defined effect (funds move), rather than a conditional
 one that depends on a later, separate resolution.
 
+When `admin` resolves an appeal with
+`resolve_slash_appeal(admin, slash_id, uphold_appeal, refund_source)`:
+
+- `admin` always authorizes the resolution decision (`require_admin`).
+- When `uphold_appeal` is `true`, `refund_source` identifies the account
+  that supplies the refunded tokens (`None` defaults to `admin`). If a
+  separate `refund_source` is supplied — for example, a funded treasury or
+  appeal reserve when `admin` is a `GovernanceContract` or multisig that
+  holds no reward tokens — that account must also authorize the call via
+  `require_auth()`.
+- The `Slash` record is removed before the refund transfer runs (CEI), and
+  an underfunded `refund_source` causes the entire invocation to revert
+  atomically.
+
 A successful appeal is therefore a genuine *refund*, not an internal
 bookkeeping reversal: the contract does not hold the disputed funds in
 escrow while the appeal is pending, so crediting the keeper's stake back

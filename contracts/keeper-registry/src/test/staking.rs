@@ -461,11 +461,55 @@ fn test_resolve_slash_appeal_upheld_refunds_and_restores_stake() {
     let token_client = token::StellarAssetClient::new(&s.env, &s.token_id);
     token_client.mint(&s.admin, &200);
 
-    s.registry.resolve_slash_appeal(&s.admin, &slash_id, &true);
+    s.registry
+        .resolve_slash_appeal(&s.admin, &slash_id, &true, &None);
 
     assert_eq!(s.registry.keeper_stake(&keeper), 1_000);
     // The record is removed once resolved.
     assert_eq!(s.registry.get_slash(&slash_id), None);
+}
+
+#[test]
+fn test_resolve_slash_appeal_upheld_with_separate_refund_source() {
+    let s = setup();
+    let keeper = staked_keeper(&s, 1_000);
+    let treasury = Address::generate(&s.env);
+    let refund_source = Address::generate(&s.env);
+    let slash_id = s
+        .registry
+        .slash(&s.admin, &keeper, &200, &symbol_short!("fraud"), &treasury);
+    s.registry.raise_slash_appeal(&keeper, &slash_id);
+
+    let token_client = token::Client::new(&s.env, &s.token_id);
+    let admin_before = token_client.balance(&s.admin);
+    let asset_client = token::StellarAssetClient::new(&s.env, &s.token_id);
+    asset_client.mint(&refund_source, &200);
+
+    // Governance/multisig admin holds no extra refund tokens; refund_source
+    // supplies and authorizes the refund transfer instead.
+    s.registry
+        .resolve_slash_appeal(&s.admin, &slash_id, &true, &Some(refund_source.clone()));
+
+    assert_eq!(token_client.balance(&s.admin), admin_before);
+    assert_eq!(token_client.balance(&refund_source), 0);
+    assert_eq!(s.registry.keeper_stake(&keeper), 1_000);
+    assert_eq!(s.registry.get_slash(&slash_id), None);
+}
+
+#[test]
+#[should_panic]
+fn test_resolve_slash_appeal_upheld_fails_when_refund_source_unfunded() {
+    let s = setup();
+    let keeper = staked_keeper(&s, 1_000);
+    let treasury = Address::generate(&s.env);
+    let empty_payer = Address::generate(&s.env);
+    let slash_id = s
+        .registry
+        .slash(&s.admin, &keeper, &200, &symbol_short!("fraud"), &treasury);
+    s.registry.raise_slash_appeal(&keeper, &slash_id);
+
+    s.registry
+        .resolve_slash_appeal(&s.admin, &slash_id, &true, &Some(empty_payer));
 }
 
 #[test]
@@ -478,7 +522,8 @@ fn test_resolve_slash_appeal_rejected_leaves_slash_standing() {
         .slash(&s.admin, &keeper, &200, &symbol_short!("fraud"), &treasury);
     s.registry.raise_slash_appeal(&keeper, &slash_id);
 
-    s.registry.resolve_slash_appeal(&s.admin, &slash_id, &false);
+    s.registry
+        .resolve_slash_appeal(&s.admin, &slash_id, &false, &None);
 
     // No refund: stake stays at what it was after the slash.
     assert_eq!(s.registry.keeper_stake(&keeper), 800);
@@ -498,7 +543,7 @@ fn test_resolve_slash_appeal_rejects_unauthorized_caller() {
 
     let result = s
         .registry
-        .try_resolve_slash_appeal(&not_admin, &slash_id, &true);
+        .try_resolve_slash_appeal(&not_admin, &slash_id, &true, &None);
     assert_eq!(result, Err(Ok(KeeperError::Unauthorized)));
 }
 

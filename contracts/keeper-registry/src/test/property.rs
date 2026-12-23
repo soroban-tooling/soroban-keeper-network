@@ -236,7 +236,7 @@ proptest! {
                                 let _ = s.registry.try_raise_slash_appeal(&keeper, &slash_id);
                                 let uphold = amount % 4 == 0;
                                 let _ = s.registry.try_resolve_slash_appeal(
-                                    &s.admin, &slash_id, &uphold,
+                                    &s.admin, &slash_id, &uphold, &None,
                                 );
                             }
                         }
@@ -561,6 +561,7 @@ proptest! {
                         &s.admin,
                         slash_id,
                         &(amount % 2 == 0),
+                        &None,
                     );
                 }
                 _ => {

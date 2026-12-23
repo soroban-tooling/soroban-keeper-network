@@ -215,7 +215,7 @@ fn test_raise_slash_appeal_renews_ttl_so_resolution_survives_a_slow_admin() {
 
     let result = s
         .registry
-        .try_resolve_slash_appeal(&s.admin, &slash_id, &false);
+        .try_resolve_slash_appeal(&s.admin, &slash_id, &false, &None);
     assert!(
         result.is_ok(),
         "expected resolve_slash_appeal to succeed: {:?}",

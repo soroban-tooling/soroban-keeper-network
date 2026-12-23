@@ -1228,7 +1228,7 @@ fn test_one_time_admin_migration_full_lifecycle_and_irreversibility() {
         "original_admin cannot slash keepers after migration"
     );
     assert_eq!(
-        registry_client.try_resolve_slash_appeal(&original_admin, &1u64, &true),
+        registry_client.try_resolve_slash_appeal(&original_admin, &1u64, &true, &None),
         Err(Ok(KeeperError::Unauthorized)),
         "original_admin cannot resolve slash appeals after migration"
     );
