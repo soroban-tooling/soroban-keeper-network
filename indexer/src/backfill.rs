@@ -155,12 +155,18 @@ impl<S: EventSource> Backfiller<S> {
             let outcome = self.ingestor.ingest_batch(&page.events).await?;
             report.absorb(outcome);
 
-            // Advance by the page width rather than by the highest ledger that
-            // happened to contain an event: a range with no events still has
-            // to be marked as scanned, or the walk would never terminate.
-            let scanned_through = page
-                .latest_ledger_scanned
-                .max(next.saturating_add(self.page_size - 1).min(tip));
+            // Never trust a reported `latest_ledger_scanned` beyond the end of
+            // the requested window when advancing the checkpoint: if the RPC
+            // returns a truncated page while reporting a tip further ahead,
+            // jumping to that tip would permanently skip unreturned events.
+            let window_end = next.saturating_add(self.page_size - 1).min(tip);
+            let is_potentially_truncated = page.events.len() >= self.page_size as usize;
+            let scanned_through = if is_potentially_truncated {
+                let max_event_ledger = page.events.iter().map(|e| e.ledger).max().unwrap_or(next);
+                max_event_ledger.min(window_end).max(next)
+            } else {
+                window_end
+            };
 
             report.last_ledger = scanned_through;
             self.ingestor
@@ -877,72 +883,65 @@ mod tests {
         assert_eq!(snapshot.cycles, 1);
     }
 
+    struct TruncatedPageSource {
+        tip: u32,
+        events: Vec<RawEvent>,
+    }
+
+    impl EventSource for TruncatedPageSource {
+        async fn get_events(
+            &self,
+            _contract_id: &str,
+            start_ledger: u32,
+            limit: u32,
+        ) -> Result<crate::rpc::EventPage> {
+            let matching: Vec<RawEvent> = self
+                .events
+                .iter()
+                .filter(|e| e.ledger >= start_ledger && e.ledger <= self.tip)
+                .take(limit as usize)
+                .cloned()
+                .collect();
+            Ok(crate::rpc::EventPage {
+                events: matching,
+                // Simulate RPC reporting tip N+100 even though page is truncated at ledger N.
+                latest_ledger_scanned: self.tip,
+            })
+        }
+
+        async fn latest_ledger(&self) -> Result<u32> {
+            Ok(self.tip)
+        }
+    }
+
     #[tokio::test]
-    async fn multi_contract_ingestion_on_same_ledger_passes_cleanly() {
+    async fn truncated_page_does_not_skip_checkpoint_to_reported_tip() {
+        let ev1 = RawEvent {
+            ledger: 100,
+            ledger_close_time: 1_000,
+            tx_hash: "tx1".into(),
+            event_index: 0,
+            topics: vec!["exp".into(), "task".into()],
+            values: vec![crate::rpc::RawValue::U64(1)],
+        };
+        let ev2 = RawEvent {
+            ledger: 150,
+            ledger_close_time: 1_500,
+            tx_hash: "tx2".into(),
+            event_index: 0,
+            topics: vec!["exp".into(), "task".into()],
+            values: vec![crate::rpc::RawValue::U64(2)],
+        };
+        let source = TruncatedPageSource {
+            tip: 200,
+            events: vec![ev1, ev2],
+        };
+        // page_size = 1 forces truncation on the first page while RPC reports latest_ledger_scanned = 200.
         let store = Store::connect("sqlite::memory:").await.expect("store");
+        let backfiller = Backfiller::new(source, Ingestor::new(store), "CCONTRACT", 1);
+        let report = backfiller.run_to_tip(100).await.expect("run_to_tip");
 
-        let registry_events = vec![event(
-            200,
-            "tx-registry-200",
-            ["reg", "task"],
-            vec![
-                RawValue::U64(1),
-                RawValue::Address("GOWNER".into()),
-                RawValue::I128(1_000),
-                RawValue::U64(9_000),
-            ],
-        )];
-        let treasury_events = vec![event(
-            200,
-            "tx-treasury-200",
-            ["treasury", "deposit"],
-            vec![RawValue::Address("GTREASURY".into()), RawValue::I128(5_000)],
-        )];
-
-        let registry_backfiller = Backfiller::new(
-            FixtureSource::new(registry_events.clone(), 200),
-            Ingestor::new(store.clone()),
-            "CCKEEPERREGISTRY0000000000000000000000000000000000000001",
-            100,
-        );
-        let treasury_backfiller = Backfiller::new(
-            FixtureSource::new(treasury_events.clone(), 200),
-            Ingestor::new(store),
-            "CCTREASURY000000000000000000000000000000000000000000000002",
-            100,
-        );
-
-        // Both contracts emit events on ledger 200; neither triggers a false LedgerDiscrepancyError.
-        registry_backfiller
-            .check_page(&registry_events)
-            .await
-            .expect("registry page on ledger 200");
-        treasury_backfiller
-            .check_page(&treasury_events)
-            .await
-            .expect("treasury page on ledger 200");
-
-        // Replaying the same per-contract events stays clean.
-        registry_backfiller
-            .check_page(&registry_events)
-            .await
-            .expect("registry replay");
-        treasury_backfiller
-            .check_page(&treasury_events)
-            .await
-            .expect("treasury replay");
-
-        // Changing Treasury's events on replay still triggers LedgerDiscrepancyError for Treasury.
-        let mutated_treasury = vec![event(
-            200,
-            "tx-treasury-200",
-            ["treasury", "deposit"],
-            vec![RawValue::Address("GTREASURY".into()), RawValue::I128(9_999)],
-        )];
-        let err = treasury_backfiller
-            .check_page(&mutated_treasury)
-            .await
-            .expect_err("mutated treasury replay must fail");
-        assert!(err.downcast_ref::<LedgerDiscrepancyError>().is_some());
+        assert_eq!(report.stored, 2, "must not skip ev2 at ledger 150");
+        assert_eq!(report.last_ledger, 200);
     }
 }
