@@ -8,14 +8,22 @@ use keeper_indexer::alerts::{
     AlertSystemConfig, AlertTransport, FeeUpdatedRule, FeesSweptThresholdRule, InMemoryTransport,
     NewProposalRule, PausedRule, VotingWindowClosingSoonRule, WebhookTransport,
 };
-use keeper_indexer::event::{Event, EventCursor, EventPayload};
+use keeper_indexer::events::{EventPayload, IndexedEvent};
 
 const PROPOSER: &str = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const VOTER_A: &str = "GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 const VOTER_B: &str = "GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
 
-fn at(ledger: u32, event_index: u32, payload: EventPayload) -> Event {
-    Event::new(EventCursor::new(ledger, 0, event_index), payload)
+fn at(ledger: u32, event_index: u32, payload: EventPayload) -> IndexedEvent {
+    IndexedEvent {
+        cursor: 0,
+        ledger,
+        ledger_close_time: 0,
+        tx_hash: String::new(),
+        event_index,
+        event_type: payload.event_type(),
+        payload,
+    }
 }
 
 #[tokio::test]
@@ -91,7 +99,7 @@ async fn voting_window_closing_soon_fires_when_unparticipated() {
                 proposal_id,
                 voter: VOTER_B.to_string(),
                 support: 1,
-                voting_power: Some(250_000),
+                voting_power: Some(250_000.into()),
             },
         ))
         .await;
@@ -151,7 +159,7 @@ async fn voting_window_closing_soon_suppressed_when_token_holder_voted() {
                 proposal_id,
                 voter: VOTER_A.to_string(),
                 support: 1,
-                voting_power: Some(500_000),
+                voting_power: Some(500_000.into()),
             },
         ))
         .await;
@@ -197,7 +205,7 @@ async fn both_governance_rules_combined_in_alert_manager() {
                 proposal_id: 1,
                 voter: VOTER_B.to_string(),
                 support: 0,
-                voting_power: Some(10_000),
+                voting_power: Some(10_000.into()),
             },
         ),
     ];
@@ -255,8 +263,8 @@ async fn high_signal_registry_rules_fire_accurately() {
             0,
             EventPayload::FeesSwept {
                 treasury: "G_TREASURY".to_string(),
-                amount: 9_999_999,
-                remaining: 0,
+                amount: 9_999_999.into(),
+                remaining: 0.into(),
             },
         ))
         .await;
@@ -269,8 +277,8 @@ async fn high_signal_registry_rules_fire_accurately() {
             0,
             EventPayload::FeesSwept {
                 treasury: "G_TREASURY".to_string(),
-                amount: 15_000_000,
-                remaining: 0,
+                amount: 15_000_000.into(),
+                remaining: 0.into(),
             },
         ))
         .await;

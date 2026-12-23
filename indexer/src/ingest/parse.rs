@@ -104,28 +104,14 @@ pub fn parse_event(raw: &RawEvent) -> Result<Option<EventPayload>> {
             asset: symbol_at(v, 2, event_type)?,
             threshold: i128_at(v, 3, event_type)?.into(),
         },
-        EventType::Slashed => EventPayload::Slashed {
-            slash_id: u64_at(v, 0, event_type)?,
-            keeper: address_at(v, 1, event_type)?,
-            amount: i128_at(v, 2, event_type)?.into(),
-            reason: symbol_at(v, 3, event_type)?,
-        },
-        EventType::SlashAppealRaised => EventPayload::SlashAppealRaised {
-            slash_id: u64_at(v, 0, event_type)?,
-            keeper: address_at(v, 1, event_type)?,
-        },
-        EventType::SlashAppealResolved => EventPayload::SlashAppealResolved {
-            slash_id: u64_at(v, 0, event_type)?,
-            upheld: bool_at(v, 1, event_type)?,
-        },
-        // Recognised in the type system for the API's sake, but not parseable
-        // from the wire yet: the contract's only reputation event today is
-        // `reputation_floor_updated` (a different shape), and the
-        // `(update, reputation)` event this maps to is not emitted yet, so we
-        // do not guess its field layout. Until the contract emits the
-        // `(update, reputation)` event, treat it like any other event we do
-        // not understand - skip it, never halt ingestion.
-        EventType::ReputationUpdated => return Ok(None),
+        // Recognised in the type system for the API/alert layer, but not yet
+        // parsed from raw registry RPC values here.
+        EventType::ReputationUpdated
+        | EventType::ProposalCreated
+        | EventType::VoteCast
+        | EventType::ProposalExecuted
+        | EventType::ProposalExecutionFailed
+        | EventType::ProposalCancelled => return Ok(None),
     };
 
     Ok(Some(payload))

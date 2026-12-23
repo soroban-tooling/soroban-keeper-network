@@ -36,7 +36,6 @@ pub mod api;
 pub mod backfill;
 pub mod cache;
 pub mod config;
-pub mod event;
 pub mod events;
 pub mod ingest;
 pub mod metrics;
@@ -55,7 +54,7 @@ pub use alerts::{
 };
 pub use backfill::Backfiller;
 pub use config::{Config, LogFormat};
-pub use events::{EventPayload, EventType, IndexedEvent};
+pub use events::{EventCursor, EventPayload, EventType, IndexedEvent};
 pub use ingest::Ingestor;
 pub use progress::{IngestionProgress, ProgressSnapshot};
 pub use service::Service;

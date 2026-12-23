@@ -27,7 +27,7 @@ use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
-use crate::event::{Event, EventCursor, EventPayload};
+use crate::events::{EventCursor, EventPayload, IndexedEvent};
 
 /// Severity level of an alert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -196,7 +196,7 @@ pub trait AlertRule: Send + Sync {
     fn id(&self) -> &str;
 
     /// Evaluate an ingested event and return any triggered alerts.
-    fn evaluate(&self, event: &Event) -> Vec<Alert>;
+    fn evaluate(&self, event: &IndexedEvent) -> Vec<Alert>;
 
     /// Check against a ledger sequence (e.g. for window closing timers).
     fn check_ledger(&self, _current_ledger: u64) -> Vec<Alert> {
@@ -217,26 +217,27 @@ impl AlertRule for AdminTransferredRule {
         "admin-transferred"
     }
 
-    fn evaluate(&self, event: &Event) -> Vec<Alert> {
+    fn evaluate(&self, event: &IndexedEvent) -> Vec<Alert> {
         if let EventPayload::AdminTransferred {
             old_admin,
             new_admin,
         } = &event.payload
         {
+            let cursor = EventCursor::new(event.ledger, 0, event.event_index);
             vec![Alert {
                 incident: format!(
                     "{}:{}:{}:{}",
                     self.id(),
-                    event.cursor.ledger,
-                    event.cursor.tx_index,
-                    event.cursor.event_index
+                    cursor.ledger,
+                    cursor.tx_index,
+                    cursor.event_index
                 ),
                 rule_id: self.id().to_string(),
                 severity: AlertSeverity::Critical,
                 title: "Admin Transferred".to_string(),
                 description: format!("Admin transferred from {old_admin} to {new_admin}"),
                 timestamp: Utc::now(),
-                cursor: Some(event.cursor),
+                cursor: Some(cursor),
                 metadata: serde_json::json!({
                     "old_admin": old_admin,
                     "new_admin": new_admin,
@@ -257,22 +258,23 @@ impl AlertRule for PausedRule {
         "protocol-paused"
     }
 
-    fn evaluate(&self, event: &Event) -> Vec<Alert> {
+    fn evaluate(&self, event: &IndexedEvent) -> Vec<Alert> {
         if let EventPayload::Paused { paused: true } = &event.payload {
+            let cursor = EventCursor::new(event.ledger, 0, event.event_index);
             vec![Alert {
                 incident: format!(
                     "{}:{}:{}:{}",
                     self.id(),
-                    event.cursor.ledger,
-                    event.cursor.tx_index,
-                    event.cursor.event_index
+                    cursor.ledger,
+                    cursor.tx_index,
+                    cursor.event_index
                 ),
                 rule_id: self.id().to_string(),
                 severity: AlertSeverity::Critical,
                 title: "Protocol Paused".to_string(),
                 description: "Keeper registry contract has been paused by admin".to_string(),
                 timestamp: Utc::now(),
-                cursor: Some(event.cursor),
+                cursor: Some(cursor),
                 metadata: serde_json::json!({ "paused": true }),
             }]
         } else {
@@ -290,22 +292,23 @@ impl AlertRule for FeeUpdatedRule {
         "fee-updated"
     }
 
-    fn evaluate(&self, event: &Event) -> Vec<Alert> {
+    fn evaluate(&self, event: &IndexedEvent) -> Vec<Alert> {
         if let EventPayload::FeeUpdated { old_bps, new_bps } = &event.payload {
+            let cursor = EventCursor::new(event.ledger, 0, event.event_index);
             vec![Alert {
                 incident: format!(
                     "{}:{}:{}:{}",
                     self.id(),
-                    event.cursor.ledger,
-                    event.cursor.tx_index,
-                    event.cursor.event_index
+                    cursor.ledger,
+                    cursor.tx_index,
+                    cursor.event_index
                 ),
                 rule_id: self.id().to_string(),
                 severity: AlertSeverity::Warning,
                 title: "Protocol Fee Updated".to_string(),
                 description: format!("Protocol fee changed from {old_bps} bps to {new_bps} bps"),
                 timestamp: Utc::now(),
-                cursor: Some(event.cursor),
+                cursor: Some(cursor),
                 metadata: serde_json::json!({
                     "old_bps": old_bps,
                     "new_bps": new_bps,
@@ -334,21 +337,22 @@ impl AlertRule for FeesSweptThresholdRule {
         "fees-swept-threshold"
     }
 
-    fn evaluate(&self, event: &Event) -> Vec<Alert> {
+    fn evaluate(&self, event: &IndexedEvent) -> Vec<Alert> {
         if let EventPayload::FeesSwept {
             treasury,
             amount,
             remaining,
         } = &event.payload
         {
-            if *amount >= self.min_amount {
+            if amount.0 >= self.min_amount {
+                let cursor = EventCursor::new(event.ledger, 0, event.event_index);
                 return vec![Alert {
                     incident: format!(
                         "{}:{}:{}:{}",
                         self.id(),
-                        event.cursor.ledger,
-                        event.cursor.tx_index,
-                        event.cursor.event_index
+                        cursor.ledger,
+                        cursor.tx_index,
+                        cursor.event_index
                     ),
                     rule_id: self.id().to_string(),
                     severity: AlertSeverity::Info,
@@ -358,7 +362,7 @@ impl AlertRule for FeesSweptThresholdRule {
                         self.min_amount
                     ),
                     timestamp: Utc::now(),
-                    cursor: Some(event.cursor),
+                    cursor: Some(cursor),
                     metadata: serde_json::json!({
                         "treasury": treasury,
                         "amount": amount.to_string(),
@@ -385,7 +389,7 @@ impl AlertRule for NewProposalRule {
         "new-proposal"
     }
 
-    fn evaluate(&self, event: &Event) -> Vec<Alert> {
+    fn evaluate(&self, event: &IndexedEvent) -> Vec<Alert> {
         if let EventPayload::ProposalCreated {
             proposal_id,
             proposer,
@@ -393,6 +397,7 @@ impl AlertRule for NewProposalRule {
             action,
         } = &event.payload
         {
+            let cursor = EventCursor::new(event.ledger, 0, event.event_index);
             vec![Alert {
                 incident: format!("{}:{}", self.id(), proposal_id),
                 rule_id: self.id().to_string(),
@@ -402,7 +407,7 @@ impl AlertRule for NewProposalRule {
                     "Proposal #{proposal_id} created by {proposer} with voting deadline ETA {eta}"
                 ),
                 timestamp: Utc::now(),
-                cursor: Some(event.cursor),
+                cursor: Some(cursor),
                 metadata: serde_json::json!({
                     "proposal_id": proposal_id,
                     "proposer": proposer,
@@ -523,8 +528,9 @@ impl AlertRule for VotingWindowClosingSoonRule {
         "voting-window-closing-soon"
     }
 
-    fn evaluate(&self, event: &Event) -> Vec<Alert> {
-        let current_ledger = event.cursor.ledger as u64;
+    fn evaluate(&self, event: &IndexedEvent) -> Vec<Alert> {
+        let current_ledger = event.ledger as u64;
+        let cursor = EventCursor::new(event.ledger, 0, event.event_index);
 
         // Update state based on event
         match &event.payload {
@@ -573,7 +579,7 @@ impl AlertRule for VotingWindowClosingSoonRule {
         let mut alerts = Vec::new();
         for prop in open_props {
             if let Some(mut alert) = self.check_proposal_closing(&prop, current_ledger) {
-                alert.cursor = Some(event.cursor);
+                alert.cursor = Some(cursor);
                 alerts.push(alert);
             }
         }
@@ -670,7 +676,7 @@ impl AlertManager {
     ///
     /// Deduplicates incidents: each matched incident fires exactly once.
     /// Returns the alerts that were dispatched.
-    pub async fn evaluate(&self, event: &Event) -> Vec<Alert> {
+    pub async fn evaluate(&self, event: &IndexedEvent) -> Vec<Alert> {
         let mut dispatched = Vec::new();
 
         for rule in &self.rules {
@@ -716,7 +722,7 @@ impl AlertManager {
     }
 
     /// Evaluate a batch of events sequentially.
-    pub async fn process_events(&self, events: &[Event]) -> Vec<Alert> {
+    pub async fn process_events(&self, events: &[IndexedEvent]) -> Vec<Alert> {
         let mut all_dispatched = Vec::new();
         for event in events {
             let dispatched = self.evaluate(event).await;
@@ -813,8 +819,16 @@ mod tests {
     const VOTER_A: &str = "GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
     const VOTER_B: &str = "GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
 
-    fn at(ledger: u32, event_index: u32, payload: EventPayload) -> Event {
-        Event::new(EventCursor::new(ledger, 0, event_index), payload)
+    fn at(ledger: u32, event_index: u32, payload: EventPayload) -> IndexedEvent {
+        IndexedEvent {
+            cursor: 0,
+            ledger,
+            ledger_close_time: 0,
+            tx_hash: String::new(),
+            event_index,
+            event_type: payload.event_type(),
+            payload,
+        }
     }
 
     #[tokio::test]
@@ -877,7 +891,7 @@ mod tests {
                 proposal_id: 1,
                 voter: VOTER_B.to_string(),
                 support: 1,
-                voting_power: Some(50_000),
+                voting_power: Some(50_000.into()),
             },
         );
         let d2 = manager.evaluate(&vote_b).await;
@@ -933,7 +947,7 @@ mod tests {
                     proposal_id: 1,
                     voter: VOTER_A.to_string(),
                     support: 1,
-                    voting_power: Some(100_000),
+                    voting_power: Some(100_000.into()),
                 },
             ))
             .await;
@@ -1020,8 +1034,8 @@ mod tests {
             0,
             EventPayload::FeesSwept {
                 treasury: "G_TREASURY".to_string(),
-                amount: 500_000,
-                remaining: 0,
+                amount: 500_000.into(),
+                remaining: 0.into(),
             },
         );
         let a4 = manager.evaluate(&e4).await;
@@ -1033,8 +1047,8 @@ mod tests {
             0,
             EventPayload::FeesSwept {
                 treasury: "G_TREASURY".to_string(),
-                amount: 2_000_000,
-                remaining: 0,
+                amount: 2_000_000.into(),
+                remaining: 0.into(),
             },
         );
         let a5 = manager.evaluate(&e5).await;
@@ -1048,8 +1062,9 @@ mod tests {
             EventPayload::TaskRegistered {
                 task_id: 1,
                 owner: "G_OWNER".to_string(),
-                reward: 100,
+                reward: 100.into(),
                 deadline: 1000,
+                condition: None,
             },
         );
         let a6 = manager.evaluate(&e6).await;
