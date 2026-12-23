@@ -2,13 +2,13 @@
 
 use soroban_sdk::{
     testutils::{storage::Persistent as _, Address as _, Deployer as _, Events as _},
-    token, Address,
+    token, Address, Bytes,
 };
 
 use super::common::*;
 use crate::{
-    DataKey, KeeperError, INSTANCE_BUMP_LEDGERS, INSTANCE_BUMP_THRESHOLD,
-    KEEPER_BALANCE_BUMP_LEDGERS, KEEPER_BALANCE_BUMP_THRESHOLD,
+    DataKey, KeeperError, TaskStatus, INSTANCE_BUMP_LEDGERS, INSTANCE_BUMP_THRESHOLD,
+    KEEPER_BALANCE_BUMP_LEDGERS, KEEPER_BALANCE_BUMP_THRESHOLD, TERMINAL_TASK_TTL_LEDGERS,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -256,4 +256,87 @@ fn test_upgrade_by_non_admin_fails() {
         s.env.events().all().is_empty(),
         "a rejected non-admin upgrade must not emit an Upgraded event"
     );
+}
+
+fn task_ttl(s: &TestSetup, task_id: u64) -> u32 {
+    s.env.as_contract(&s.registry.address, || {
+        s.env
+            .storage()
+            .persistent()
+            .get_ttl(&DataKey::Task(task_id))
+    })
+}
+
+#[test]
+fn test_claimed_task_is_extended_to_its_full_ttl() {
+    let s = setup();
+    let id = register_default_task(&s);
+    let keeper = Address::generate(&s.env);
+
+    // Let the task's storage almost lapse without moving the ledger timestamp
+    // past its deadline, so `claim_task` still succeeds.
+    advance(&s.env, DEFAULT_TTL_LEDGERS - 500, 0);
+    s.registry.claim_task(&keeper, &id);
+
+    assert_eq!(s.registry.get_task(&id).status, TaskStatus::Claimed);
+    let ttl = task_ttl(&s, id);
+    assert!(
+        ttl > DEFAULT_TTL_LEDGERS - 1_000,
+        "a claimed task must be renewed to its full ttl_ledgers, got {ttl}"
+    );
+}
+
+#[test]
+fn test_cancelled_task_gets_only_the_terminal_audit_ttl() {
+    let s = setup();
+    let id = register_default_task(&s);
+
+    advance(&s.env, DEFAULT_TTL_LEDGERS - 500, 0);
+    s.registry.cancel_task(&s.admin, &id);
+
+    assert_eq!(s.registry.get_task(&id).status, TaskStatus::Cancelled);
+    let ttl = task_ttl(&s, id);
+    assert!(
+        ttl == TERMINAL_TASK_TTL_LEDGERS,
+        "a cancelled task must not be re-extended to its full ttl, got {ttl}"
+    );
+    assert!(ttl > 0, "a terminal task keeps a short audit window");
+}
+
+#[test]
+fn test_executed_task_gets_only_the_terminal_audit_ttl() {
+    let s = setup();
+    let id = register_default_task(&s);
+    let keeper = Address::generate(&s.env);
+    s.registry.claim_task(&keeper, &id);
+
+    advance(&s.env, DEFAULT_TTL_LEDGERS - 500, 0);
+    s.registry
+        .execute_task(&keeper, &id, &Bytes::from_slice(&s.env, b"proof"));
+
+    assert_eq!(s.registry.get_task(&id).status, TaskStatus::Executed);
+    let ttl = task_ttl(&s, id);
+    assert!(
+        ttl == TERMINAL_TASK_TTL_LEDGERS,
+        "an executed task must not be re-extended to its full ttl, got {ttl}"
+    );
+    assert!(ttl > 0, "a terminal task keeps a short audit window");
+}
+
+#[test]
+fn test_expired_task_gets_only_the_terminal_audit_ttl() {
+    let s = setup();
+    let id = register_default_task(&s);
+
+    // Past the deadline and with the task's storage nearly lapsed.
+    advance(&s.env, DEFAULT_TTL_LEDGERS - 500, 3_601);
+    s.registry.expire_task(&id);
+
+    assert_eq!(s.registry.get_task(&id).status, TaskStatus::Expired);
+    let ttl = task_ttl(&s, id);
+    assert!(
+        ttl == TERMINAL_TASK_TTL_LEDGERS,
+        "an expired task must not be re-extended to its full ttl, got {ttl}"
+    );
+    assert!(ttl > 0, "a terminal task keeps a short audit window");
 }
