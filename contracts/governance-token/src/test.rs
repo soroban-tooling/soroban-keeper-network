@@ -246,3 +246,68 @@ fn test_governance_token_version() {
     assert_eq!(client.version(), 1);
     assert_eq!(VERSION, 1);
 }
+
+#[test]
+fn test_self_transfer_does_not_mint_tokens() {
+    let Setup {
+        client,
+        early_keepers,
+        ..
+    } = setup();
+
+    let before = client.balance(&early_keepers);
+    let supply_before = client.total_supply();
+    let amount = 1_000 * ONE_TOKEN;
+
+    client.transfer(&early_keepers, &early_keepers, &amount);
+    assert_eq!(client.balance(&early_keepers), before);
+
+    // Repeating the self-transfer, including the full balance, must not mint.
+    client.transfer(&early_keepers, &early_keepers, &before);
+    assert_eq!(client.balance(&early_keepers), before);
+    assert_eq!(client.total_supply(), supply_before);
+}
+
+#[test]
+fn test_self_transfer_from_deducts_allowance_without_changing_balance() {
+    let Setup {
+        client,
+        env,
+        early_keepers,
+        ..
+    } = setup();
+
+    let spender = Address::generate(&env);
+    let before = client.balance(&early_keepers);
+    let amount = 500 * ONE_TOKEN;
+    let expiration = env.ledger().sequence() + 100;
+
+    client.approve(&early_keepers, &spender, &amount, &expiration);
+    client.transfer_from(&spender, &early_keepers, &early_keepers, &amount);
+
+    assert_eq!(client.balance(&early_keepers), before);
+    assert_eq!(client.total_supply(), TOTAL_SUPPLY);
+    assert_eq!(client.allowance(&early_keepers, &spender), 0);
+
+    let err = client
+        .try_transfer_from(&spender, &early_keepers, &early_keepers, &ONE_TOKEN)
+        .err()
+        .unwrap()
+        .unwrap();
+    assert_eq!(err, TokenError::InsufficientAllowance);
+}
+
+#[test]
+fn test_self_transfer_rejects_amount_above_balance() {
+    let Setup {
+        client,
+        early_keepers,
+        ..
+    } = setup();
+
+    let before = client.balance(&early_keepers);
+    assert!(client
+        .try_transfer(&early_keepers, &early_keepers, &(before + ONE_TOKEN))
+        .is_err());
+    assert_eq!(client.balance(&early_keepers), before);
+}
