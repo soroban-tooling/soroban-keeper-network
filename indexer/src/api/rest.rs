@@ -351,16 +351,25 @@ pub async fn keeper_leaderboard(
         .unwrap_or(DEFAULT_LEADERBOARD_SIZE)
         .clamp(1, MAX_LEADERBOARD_SIZE);
 
-    // Normalize `since` to a stable window boundary (e.g. 60 seconds) so arbitrary
-    // high-cardinality timestamps map to a shared cache entry rather than triggering
-    // full table scans on every distinct second.
-    let since = query.since.map(|s| {
-        if s <= 0 {
-            0
-        } else {
-            (s / LEADERBOARD_WINDOW_ALIGNMENT_SECS) * LEADERBOARD_WINDOW_ALIGNMENT_SECS
+    // Reject negative timestamps rather than silently normalizing them to 0,
+    // and align valid `since` values to 60-second windows so high-cardinality
+    // timestamps share a cache entry.
+    let since = match query.since {
+        Some(s) if s < 0 => {
+            return Err(Failure(
+                StatusCode::BAD_REQUEST,
+                ApiError::new(
+                    "invalid_since",
+                    format!("since timestamp must be non-negative, got {s}"),
+                ),
+            ));
         }
-    });
+        Some(0) => Some(0),
+        Some(s) => {
+            Some((s / LEADERBOARD_WINDOW_ALIGNMENT_SECS) * LEADERBOARD_WINDOW_ALIGNMENT_SECS)
+        }
+        None => None,
+    };
 
     let key = LeaderboardKey {
         rank_by,
@@ -855,5 +864,18 @@ mod tests {
         let (s2, b2) = get_json(&app, "/v1/leaderboard?since=100019").await;
         assert_eq!(s2, StatusCode::OK);
         assert_eq!(b2["since"], 99960);
+    }
+
+    #[tokio::test]
+    async fn leaderboard_rejects_negative_since_and_clamps_extreme_limit() {
+        let app = app_with_events().await;
+
+        let (status, body) = get_json(&app, "/v1/leaderboard?since=-1").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "invalid_since");
+
+        let (status, body) = get_json(&app, "/v1/leaderboard?limit=999999").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["entries"].as_array().unwrap().len() <= MAX_LEADERBOARD_SIZE as usize);
     }
 }
