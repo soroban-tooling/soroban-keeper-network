@@ -328,3 +328,66 @@ fn every_external_call_is_documented() {
          check the source-scan patterns in this test"
     );
 }
+
+// ── Upgrade storage-compatibility verification (issue #1018) ───────────────
+
+#[test]
+fn upgrade_state_entries_remain_readable_and_resolvable() {
+    use soroban_sdk::{symbol_short, testutils::Ledger as _, token};
+
+    use crate::DataKey;
+
+    let s = setup();
+    s.registry.set_dispute_window(&s.admin, &1_000u32);
+
+    let keeper = Address::generate(&s.env);
+    let treasury = Address::generate(&s.env);
+    token::StellarAssetClient::new(&s.env, &s.token_id).mint(&keeper, &2_000_000i128);
+
+    // Populate Task, PendingCredit (disputed), KeeperStake, UnbondRequest,
+    // SlashHistory, and ReputationRecord entries matching v7-compatible layout.
+    let task_id = register_task_with(&s, None, None);
+    s.registry.stake_deposit(&keeper, &1_000_000i128);
+    s.registry.claim_task(&keeper, &task_id);
+    s.registry
+        .execute_task(&keeper, &task_id, &Bytes::from_slice(&s.env, b"proof"));
+    s.registry.dispute_execution(&s.admin, &task_id);
+    s.registry.initiate_unbond(&keeper, &200_000i128);
+    let slash_id = s.registry.slash(
+        &s.admin,
+        &keeper,
+        &100_000i128,
+        &symbol_short!("late"),
+        &treasury,
+    );
+
+    // Attempt upgrade with a non-installed hash fails cleanly without altering
+    // or losing any pre-existing storage entry.
+    let fake_hash = soroban_sdk::BytesN::from_array(&s.env, &[0xAB; 32]);
+    let upgrade_res = s.registry.try_upgrade(&s.admin, &fake_hash);
+    assert!(upgrade_res.is_err());
+
+    // Confirm every pre-existing entry remains readable via public views.
+    assert_eq!(s.registry.get_task(&task_id).status, TaskStatus::Executed);
+    assert_eq!(s.registry.pending_reward(&keeper).len(), 1);
+    assert!(s.registry.pending_reward(&keeper).get(0).unwrap().disputed);
+    assert_eq!(s.registry.keeper_stake(&keeper), 700_000i128);
+    assert_eq!(
+        s.registry.pending_unbond(&keeper).unwrap().amount,
+        200_000i128
+    );
+    assert_eq!(s.registry.slash_history(&keeper), (1, 100_000i128));
+    assert!(s.registry.get_slash(&slash_id).is_some());
+    assert!(s.env.as_contract(&s.registry.address, || {
+        s.env.storage().persistent().has(&DataKey::Task(task_id))
+    }));
+
+    // Dispute remains resolvable and the keeper can finalize & withdraw once
+    // the dispute window passes.
+    s.registry
+        .resolve_execution_dispute(&s.admin, &task_id, &false);
+    let now_ledger = s.env.ledger().sequence();
+    s.env.ledger().set_sequence_number(now_ledger + 1_000);
+    assert!(s.registry.withdraw_rewards(&keeper) > 0);
+    assert_eq!(s.registry.pending_reward(&keeper).len(), 0);
+}
