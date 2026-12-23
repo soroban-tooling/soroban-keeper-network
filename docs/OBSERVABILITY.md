@@ -206,9 +206,9 @@ The defaults assume services running on the Docker host:
 | `PROM_RETENTION` | `30d` | Prometheus time series retention |
 | `PROMETHEUS_PORT` | `9090` | Host port for Prometheus |
 | `GRAFANA_PORT` | `3001` | Host port for Grafana |
-| `GRAFANA_ADMIN_PASSWORD` | `admin` | Initial Grafana admin password |
+| `GRAFANA_ADMIN_PASSWORD` | required | Initial Grafana admin password. Compose refuses to start Grafana when it is unset or empty; copy `ops/.env.example` to `ops/.env` and set a strong value. |
 
-Set them in the environment or in a `.env` file next to `ops/docker-compose.yml`, then start the stack as before. Compose substitutes them into the container, and the Prometheus entrypoint renders `prometheus.yml` from the template placeholders. For example:
+Copy `ops/.env.example` to `ops/.env`, set `GRAFANA_ADMIN_PASSWORD` to a strong password, and adjust the optional overrides as needed. You can also export the variables in the environment. Then start the stack as before. Compose substitutes them into the container, and the Prometheus entrypoint renders `prometheus.yml` from the template placeholders. For example:
 
 ```sh
 PROM_INDEXER_TARGET=indexer.internal:8080 \
