@@ -22,6 +22,7 @@ const METRICS = [
   "soroban_indexer_cache_hit_ratio",
   "soroban_indexer_rate_limit_rejections_total",
   "soroban_indexer_websocket_connections",
+  "soroban_indexer_websocket_rejections_total",
   "soroban_keeper_tasks_evaluated_total",
   "soroban_keeper_tasks_claimed_total",
   "soroban_keeper_tasks_claimed_by_type",

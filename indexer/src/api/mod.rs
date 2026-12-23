@@ -239,15 +239,19 @@ async fn stash_matched_route(mut request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// Build the API router with a pre-configured rate limiter.
-pub fn router_with_limiter(state: ApiState, limiter: Arc<RateLimiter>) -> Router {
+/// Build the API router with a pre-configured rate limiter and WebSocket limits.
+pub fn router_with_limits(
+    state: ApiState,
+    limiter: Arc<RateLimiter>,
+    ws_limits: Arc<websocket::WebSocketLimits>,
+) -> Router {
     let metrics = state.metrics.clone();
     Router::new()
         .nest("/v1", rest::routes())
         .route("/v1/stream", get(websocket::subscribe))
         .route("/metrics", get(metrics_handler))
         .with_state(state)
-        .layer(Extension(Arc::new(websocket::WebSocketLimits::default())))
+        .layer(Extension(ws_limits))
         .layer(axum::middleware::from_fn_with_state(
             limiter,
             rate_limit::enforce,
@@ -262,6 +266,15 @@ pub fn router_with_limiter(state: ApiState, limiter: Arc<RateLimiter>) -> Router
         // Layers run from the inside out, so this one wraps the rate limiter:
         // even a rejected request gets a correlation id and a span.
         .layer(axum::middleware::from_fn(request_id::trace_requests))
+}
+
+/// Build the API router with a pre-configured rate limiter.
+pub fn router_with_limiter(state: ApiState, limiter: Arc<RateLimiter>) -> Router {
+    router_with_limits(
+        state,
+        limiter,
+        Arc::new(websocket::WebSocketLimits::default()),
+    )
 }
 
 /// Build the API router, rate limited per client (by `X-API-Key`, else IP)
@@ -351,6 +364,7 @@ mod tests {
             "soroban_indexer_cache_hit_ratio",
             "soroban_indexer_rate_limit_rejections_total",
             "soroban_indexer_websocket_connections",
+            "soroban_indexer_websocket_rejections_total",
         ] {
             assert!(
                 text.contains(&format!("# TYPE {family}")),
