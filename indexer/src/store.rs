@@ -858,7 +858,13 @@ mod tests {
             ),
             (
                 "ledger_fingerprints",
-                &["ledger", "event_count", "digest", "first_seen_at"][..],
+                &[
+                    "contract_id",
+                    "ledger",
+                    "event_count",
+                    "digest",
+                    "first_seen_at",
+                ][..],
             ),
             (
                 "api_keys",
