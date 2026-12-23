@@ -29,7 +29,7 @@ pub enum TreasuryError {
     ArithmeticOverflow = 11,
     /// Adding a recipient would exceed [`crate::constants::MAX_RECIPIENTS`].
     TooManyRecipients = 12,
-    /// `distribute_balance` was called when the treasury holds no unallocated
-    /// token balance available to distribute.
+    /// `distribute_balance` was called when no unallocated token balance is
+    /// available to distribute.
     NoUnallocatedBalance = 13,
 }

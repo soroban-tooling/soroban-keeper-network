@@ -391,3 +391,49 @@ fn test_sweep_fees_round_trip_through_treasury_distribution() {
     assert_eq!(s.registry.withdraw_rewards(&keeper1), 970_000);
     assert_eq!(s.registry.withdraw_rewards(&keeper2), keeper2_net);
 }
+
+#[test]
+fn test_sweep_fees_and_slash_direct_to_treasury_distribute_balance_conservation() {
+    let s = setup();
+    let token = token::Client::new(&s.env, &s.token_id);
+    let treasury_id = s.env.register(keeper_treasury::Treasury, ());
+    let treasury = keeper_treasury::TreasuryClient::new(&s.env, &treasury_id);
+    treasury.initialize(&s.admin, &s.token_id);
+
+    let r1 = Address::generate(&s.env);
+    let r2 = Address::generate(&s.env);
+    treasury.add_recipient(&s.admin, &r1, &6_000u32);
+    treasury.add_recipient(&s.admin, &r2, &4_000u32);
+
+    // Accrue 30_000 in fees and slash 100_000 from a staked keeper directly into Treasury.
+    let keeper = executed_task_keeper(&s);
+    token::StellarAssetClient::new(&s.env, &s.token_id).mint(&keeper, &200_000i128);
+    s.registry.stake_deposit(&keeper, &200_000i128);
+    s.registry.sweep_fees(&s.admin, &treasury_id, &30_000i128);
+    s.registry.slash(
+        &s.admin,
+        &keeper,
+        &100_000i128,
+        &soroban_sdk::symbol_short!("late"),
+        &treasury_id,
+    );
+
+    assert_eq!(token.balance(&treasury_id), 130_000i128);
+    assert_eq!(treasury.unallocated_balance(), 130_000i128);
+
+    let credited = treasury.distribute_balance(&s.admin);
+    assert_eq!(credited, 130_000i128);
+    assert_eq!(treasury.total_unwithdrawn(), 130_000i128);
+    assert_eq!(treasury.unallocated_balance(), 0i128);
+
+    // Repeated call must not double-credit.
+    assert_eq!(
+        treasury.try_distribute_balance(&s.admin),
+        Err(Ok(keeper_treasury::TreasuryError::NoUnallocatedBalance))
+    );
+
+    assert_eq!(treasury.withdraw(&r1), 78_000i128);
+    assert_eq!(treasury.withdraw(&r2), 52_000i128);
+    assert_eq!(token.balance(&treasury_id), 0i128);
+    assert_eq!(treasury.total_unwithdrawn(), 0i128);
+}

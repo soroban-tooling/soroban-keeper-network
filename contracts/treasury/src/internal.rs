@@ -150,6 +150,32 @@ pub(crate) fn credit_recipient(
         RECIPIENT_BALANCE_BUMP_LEDGERS,
     );
 
+    let unwithdrawn = total_unwithdrawn(e)
+        .checked_add(amount)
+        .ok_or(TreasuryError::ArithmeticOverflow)?;
+    e.storage()
+        .instance()
+        .set(&DataKey::TotalUnwithdrawn, &unwithdrawn);
+
+    Ok(())
+}
+
+/// Sum of all currently-unwithdrawn recipient balances.
+pub(crate) fn total_unwithdrawn(e: &Env) -> i128 {
+    e.storage()
+        .instance()
+        .get(&DataKey::TotalUnwithdrawn)
+        .unwrap_or(0i128)
+}
+
+/// Decrements `TotalUnwithdrawn` when a recipient withdraws its balance.
+pub(crate) fn decrement_total_unwithdrawn(e: &Env, amount: i128) -> Result<(), TreasuryError> {
+    let updated = total_unwithdrawn(e)
+        .checked_sub(amount)
+        .ok_or(TreasuryError::ArithmeticOverflow)?;
+    e.storage()
+        .instance()
+        .set(&DataKey::TotalUnwithdrawn, &updated);
     Ok(())
 }
 
