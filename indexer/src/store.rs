@@ -517,6 +517,52 @@ impl Store {
         Ok(result_vec)
     }
 
+    /// Atomically record an alert incident if it has not already been seen.
+    ///
+    /// Returns `Ok(true)` when this call inserted a new row (the alert should
+    /// be dispatched) and `Ok(false)` when the incident key already existed.
+    pub async fn record_alert_incident(
+        &self,
+        incident_key: &str,
+        rule_id: &str,
+        dispatched_at: i64,
+    ) -> Result<bool> {
+        let res = sqlx::query(
+            "INSERT INTO alert_incidents (incident_key, rule_id, dispatched_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT (incident_key) DO NOTHING",
+        )
+        .bind(incident_key)
+        .bind(rule_id)
+        .bind(dispatched_at)
+        .execute(&self.pool)
+        .await
+        .context("recording alert incident")?;
+
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Delete a recorded alert incident so it may re-trigger if it recurs.
+    pub async fn clear_alert_incident(&self, incident_key: &str) -> Result<()> {
+        sqlx::query("DELETE FROM alert_incidents WHERE incident_key = ?")
+            .bind(incident_key)
+            .execute(&self.pool)
+            .await
+            .context("clearing alert incident")?;
+        Ok(())
+    }
+
+    /// List all persisted alert incident keys.
+    pub async fn list_alert_incidents(&self) -> Result<Vec<String>> {
+        let rows = sqlx::query_scalar::<_, String>(
+            "SELECT incident_key FROM alert_incidents ORDER BY incident_key",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("listing alert incidents")?;
+        Ok(rows)
+    }
+
     /// The pool, for queries defined in other modules.
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
@@ -827,6 +873,7 @@ mod tests {
         assert_eq!(
             tables,
             vec![
+                "alert_incidents",
                 "api_keys",
                 "events",
                 "ingest_checkpoint",
@@ -836,6 +883,10 @@ mod tests {
         );
 
         for (table, expected_columns) in [
+            (
+                "alert_incidents",
+                &["incident_key", "rule_id", "dispatched_at"][..],
+            ),
             (
                 "events",
                 &[
@@ -858,7 +909,13 @@ mod tests {
             ),
             (
                 "ledger_fingerprints",
-                &["ledger", "event_count", "digest", "first_seen_at"][..],
+                &[
+                    "contract_id",
+                    "ledger",
+                    "event_count",
+                    "digest",
+                    "first_seen_at",
+                ][..],
             ),
             (
                 "api_keys",

@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -32,6 +32,7 @@ use crate::ingest::Ingestor;
 use crate::metrics::{self, Metrics};
 use crate::progress::IngestionProgress;
 use rate_limit::RateLimiter;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 /// Route template stashed by an inner middleware once the router has matched.
 #[derive(Clone)]
@@ -239,15 +240,19 @@ async fn stash_matched_route(mut request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// Build the API router with a pre-configured rate limiter.
-pub fn router_with_limiter(state: ApiState, limiter: Arc<RateLimiter>) -> Router {
+/// Build the API router with a pre-configured rate limiter and WebSocket limits.
+pub fn router_with_limits(
+    state: ApiState,
+    limiter: Arc<RateLimiter>,
+    ws_limits: Arc<websocket::WebSocketLimits>,
+) -> Router {
     let metrics = state.metrics.clone();
     Router::new()
         .nest("/v1", rest::routes())
         .route("/v1/stream", get(websocket::subscribe))
         .route("/metrics", get(metrics_handler))
         .with_state(state)
-        .layer(Extension(Arc::new(websocket::WebSocketLimits::default())))
+        .layer(Extension(ws_limits))
         .layer(axum::middleware::from_fn_with_state(
             limiter,
             rate_limit::enforce,
@@ -262,18 +267,35 @@ pub fn router_with_limiter(state: ApiState, limiter: Arc<RateLimiter>) -> Router
         // Layers run from the inside out, so this one wraps the rate limiter:
         // even a rejected request gets a correlation id and a span.
         .layer(axum::middleware::from_fn(request_id::trace_requests))
+        // Outermost: preflights are answered before the rate limiter, and
+        // every response, including rejections, carries CORS headers.
+        .layer(cors_layer(allowed_origins))
+}
+
+/// Build the API router with a pre-configured rate limiter.
+pub fn router_with_limiter(state: ApiState, limiter: Arc<RateLimiter>) -> Router {
+    router_with_limits(
+        state,
+        limiter,
+        Arc::new(websocket::WebSocketLimits::default()),
+    )
 }
 
 /// Build the API router, rate limited per client (by `X-API-Key`, else IP)
 /// on both REST routes and the WebSocket upgrade.
-pub fn router(state: ApiState, rate_limit_per_second: u32, rate_limit_burst: u32) -> Router {
+pub fn router(
+    state: ApiState,
+    rate_limit_per_second: u32,
+    rate_limit_burst: u32,
+    allowed_origins: &[String],
+) -> Router {
     let limiter = Arc::new(RateLimiter::new(
         rate_limit_per_second,
         rate_limit_burst,
         state.api_keys.clone(),
     ));
 
-    router_with_limiter(state, limiter)
+    router_with_limiter(state, limiter, allowed_origins)
 }
 
 /// Render the OpenAPI document as YAML.
@@ -306,6 +328,7 @@ mod tests {
             ),
             20,
             40,
+            &[],
         );
 
         // A prior request proves the middleware and the scrape share one
@@ -351,6 +374,7 @@ mod tests {
             "soroban_indexer_cache_hit_ratio",
             "soroban_indexer_rate_limit_rejections_total",
             "soroban_indexer_websocket_connections",
+            "soroban_indexer_websocket_rejections_total",
         ] {
             assert!(
                 text.contains(&format!("# TYPE {family}")),
@@ -404,5 +428,146 @@ mod tests {
         assert!(components.schemas.contains_key("TaskState"));
         assert!(components.schemas.contains_key("IndexedEvent"));
         assert!(components.schemas.contains_key("EventFeedResponse"));
+    }
+
+    async fn app_with_origins(allowed_origins: &[String]) -> Router {
+        let store = Store::connect("sqlite::memory:").await.expect("store");
+        router(
+            ApiState::new(
+                Ingestor::new(store),
+                AggregateCaches::from_secs(10),
+                IngestionProgress::new(),
+                60,
+            ),
+            20,
+            40,
+            allowed_origins,
+        )
+    }
+
+    #[tokio::test]
+    async fn cors_allows_a_configured_origin() {
+        let allowed = ["https://dashboard.example.org".to_string()];
+        let app = app_with_origins(&allowed).await;
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/health")
+                    .header(header::ORIGIN, "https://dashboard.example.org")
+                    .body(Body::empty())
+                    .expect("health request"),
+            )
+            .await
+            .expect("health response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+            Some("https://dashboard.example.org")
+        );
+    }
+
+    #[tokio::test]
+    async fn cors_omits_headers_for_a_disallowed_origin() {
+        let allowed = ["https://dashboard.example.org".to_string()];
+        let app = app_with_origins(&allowed).await;
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/health")
+                    .header(header::ORIGIN, "https://evil.example.org")
+                    .body(Body::empty())
+                    .expect("health request"),
+            )
+            .await
+            .expect("health response");
+        assert!(response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn cors_preflight_allows_get_with_api_key_and_authorization_headers() {
+        let allowed = ["https://dashboard.example.org".to_string()];
+        let app = app_with_origins(&allowed).await;
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::OPTIONS)
+                    .uri("/v1/health")
+                    .header(header::ORIGIN, "https://dashboard.example.org")
+                    .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                    .header(
+                        header::ACCESS_CONTROL_REQUEST_HEADERS,
+                        "x-api-key, authorization",
+                    )
+                    .body(Body::empty())
+                    .expect("preflight request"),
+            )
+            .await
+            .expect("preflight response");
+        assert!(response.status().is_success());
+        let headers = response.headers();
+        assert_eq!(
+            headers
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|value| value.to_str().ok()),
+            Some("https://dashboard.example.org")
+        );
+        let allow_headers = headers
+            .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
+            .and_then(|value| value.to_str().ok())
+            .expect("allow-headers header");
+        assert!(allow_headers.contains("x-api-key"));
+        assert!(allow_headers.contains("authorization"));
+        let allow_methods = headers
+            .get(header::ACCESS_CONTROL_ALLOW_METHODS)
+            .and_then(|value| value.to_str().ok())
+            .expect("allow-methods header");
+        assert!(allow_methods.contains("GET"));
+    }
+
+    #[tokio::test]
+    async fn cors_preflight_omits_headers_for_a_disallowed_origin() {
+        let allowed = ["https://dashboard.example.org".to_string()];
+        let app = app_with_origins(&allowed).await;
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(Method::OPTIONS)
+                    .uri("/v1/health")
+                    .header(header::ORIGIN, "https://evil.example.org")
+                    .header(header::ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                    .body(Body::empty())
+                    .expect("preflight request"),
+            )
+            .await
+            .expect("preflight response");
+        assert!(response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn cors_grants_no_origin_by_default() {
+        let app = app_with_origins(&[]).await;
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/health")
+                    .header(header::ORIGIN, "https://dashboard.example.org")
+                    .body(Body::empty())
+                    .expect("health request"),
+            )
+            .await
+            .expect("health response");
+        assert!(response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none());
     }
 }

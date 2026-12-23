@@ -62,6 +62,10 @@ fn test_refuse_double_payment_within_period() {
         &5,
     );
 
+    // The contract pulls each payment with `transfer_from`, so the subscriber must
+    // first approve it as a spender for the full subscription (5 x 500).
+    token_client.approve(&subscriber, &contract_id, &2_500, &2_000);
+
     // At ledger 1050 (< 1100), calling payment must fail with PaymentNotDueYet
     env.ledger().set_sequence_number(1050);
     let res_early = client.try_execute_payment(&sub_id);

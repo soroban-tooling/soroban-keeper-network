@@ -24,6 +24,19 @@ pub(crate) const MAX_LOCK_LEDGERS: u32 = 17_280; // ~1 day
 /// (and its escrowed reward) becoming inaccessible before a keeper can act.
 pub(crate) const MIN_TTL_LEDGERS: u32 = 1_000; // ~83 minutes
 
+/// Bounded audit window retained for a task once it reaches a terminal state
+/// (`Executed`, `Cancelled`, or `Expired`).
+///
+/// Terminal tasks are immutable history: nothing reads them back during the
+/// lifecycle, and the registry has no unbounded list of old tasks. Renewing
+/// `task.ttl_ledgers` on every terminal transition only burns ledger-write
+/// budget keeping dead state alive for up to the caller's chosen TTL. The
+/// terminal path instead tops an entry up to this short window (~83 minutes)
+/// when it is nearly archived, long enough for an indexer to observe the
+/// final event and for a short post-mortem read, without paying for the full
+/// task TTL again.
+pub(crate) const TERMINAL_TASK_TTL_LEDGERS: u32 = 1_000; // ~83 minutes
+
 // ─────────────────────────────────────────────────────────────────────────────
 // TTL constants
 // ─────────────────────────────────────────────────────────────────────────────
@@ -50,6 +63,11 @@ pub(crate) const KEEPER_BALANCE_BUMP_LEDGERS: u32 = 100_000;
 /// Renew a keeper balance entry only once fewer than this many ledgers
 /// remain. Mirrors [`INSTANCE_BUMP_THRESHOLD`].
 pub(crate) const KEEPER_BALANCE_BUMP_THRESHOLD: u32 = 50_000;
+
+/// Short audit TTL requested for terminal task entries (`Executed`,
+/// `Cancelled`, `Expired`) so closing out a long-lived task does not pay full
+/// `task.ttl_ledgers` archival rent on a dead record (~1 day at 5s/ledger).
+pub(crate) const TERMINAL_TASK_TTL_LEDGERS: u32 = 17_280; // ~1 day
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Contract
@@ -90,7 +108,11 @@ pub(crate) const KEEPER_BALANCE_BUMP_THRESHOLD: u32 = 50_000;
 /// - `7` — bounded execution-dispute credits (issue #738):
 ///   [`MAX_PENDING_CREDITS`], the `max_pending_credits` view, and the
 ///   `TooManyPendingCredits` error. No existing entry point signature changed.
-pub const VERSION: u32 = 7;
+/// - `8` — E23 additive ABI surface: two-step admin transfer
+///   (`propose_admin`/`accept_admin`), `matured_pending_rewards` /
+///   `total_pending_rewards` views, and permissionless TTL renewal helpers
+///   (`renew_task_ttl`/`renew_keeper_ttl`). Additive only.
+pub const VERSION: u32 = 8;
 
 /// Maximum `calldata` length, in bytes. Sized to hold an encoded contract
 /// call — a target address, a function symbol, and a handful of scalar or
@@ -144,6 +166,17 @@ pub const MAX_BATCH_READ: u32 = 50;
 /// packs both large payloads and many entries can still exhaust the budget
 /// below this cap. See `docs/BATCH_OPERATIONS.md` §4.
 pub const MAX_BATCH_SIZE: u32 = 50;
+
+/// Maximum aggregate `calldata` bytes across all entries in a single
+/// [`KeeperRegistry::batch_register_tasks`] call (issue #1012).
+///
+/// While each task is individually capped at [`MAX_CALLDATA_LEN`] (1 KiB) and
+/// entry count at [`MAX_BATCH_SIZE`] (50), allowing 50 full 1 KiB payloads in
+/// one transaction would write ~50 KiB of calldata alone before task metadata,
+/// token transfers, and events. Capping aggregate calldata at 16 KiB keeps
+/// worst-case batch transactions safely inside Soroban per-tx write-byte and
+/// CPU limits.
+pub const MAX_BATCH_CALLDATA_BYTES: u32 = 16_384;
 
 /// Ledgers close roughly every 5 seconds on Stellar. Used only to sanity-check
 /// that a task's storage outlives its deadline; a conservative estimate is

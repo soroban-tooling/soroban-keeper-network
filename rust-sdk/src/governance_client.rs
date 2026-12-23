@@ -15,31 +15,42 @@ fn alloc_format_error<E: core::fmt::Debug>(err: E) -> String {
     format!("{err:?}")
 }
 
+/// Extracts the contract error code from a `Error(Contract, #N)` debug string.
+fn contract_error_code(message: &str) -> Option<u32> {
+    let marker = "Error(Contract, #";
+    let start = message.find(marker)? + marker.len();
+    let rest = &message[start..];
+    let end = rest.find(')')?;
+    rest[..end].parse().ok()
+}
+
+/// Maps a governance contract call failure to a `ClientError` that carries the
+/// typed `GovernanceError` discriminant as `Error(Contract, #N)`.
+fn governance_call_error(err: Result<GovernanceError, soroban_sdk::InvokeError>) -> ClientError {
+    let message = match err {
+        Ok(governance_error) => alloc_format_error(soroban_sdk::Error::from(governance_error)),
+        Err(invoke_error) => alloc_format_error(invoke_error),
+    };
+    ClientError::ContractError(message)
+}
+
+/// Maps a governance view failure to a `ClientError` preserving contract error codes.
+fn governance_view_error(err: Result<soroban_sdk::Error, soroban_sdk::InvokeError>) -> ClientError {
+    let message = match err {
+        Ok(error) => alloc_format_error(error),
+        Err(invoke_error) => alloc_format_error(invoke_error),
+    };
+    ClientError::ContractError(message)
+}
+
 /// Decodes typed `GovernanceError` from a `ClientError` if available.
 pub fn decode_governance_error(err: &ClientError) -> Option<GovernanceError> {
-    let s = match err.root() {
-        ClientError::ContractError(msg) => msg.as_str(),
+    let message = match err.root() {
+        ClientError::ContractError(message) => message.as_str(),
         _ => return None,
     };
-    if s.contains("AlreadyInitialized") {
-        Some(GovernanceError::AlreadyInitialized)
-    } else if s.contains("Unauthorized") {
-        Some(GovernanceError::Unauthorized)
-    } else if s.contains("NotInitialized") {
-        Some(GovernanceError::NotInitialized)
-    } else if s.contains("ProposalNotFound") {
-        Some(GovernanceError::ProposalNotFound)
-    } else if s.contains("ProposalAlreadyExecuted") {
-        Some(GovernanceError::ProposalAlreadyExecuted)
-    } else if s.contains("ProposalNotQueued") {
-        Some(GovernanceError::ProposalNotQueued)
-    } else if s.contains("TimelockNotElapsed") {
-        Some(GovernanceError::TimelockNotElapsed)
-    } else if s.contains("RegistryCallFailed") {
-        Some(GovernanceError::RegistryCallFailed)
-    } else {
-        None
-    }
+    let code = contract_error_code(message)?;
+    GovernanceError::try_from(soroban_sdk::Error::from_contract_error(code)).ok()
 }
 
 /// High-level client wrapping all governance contract interactions.
@@ -67,7 +78,7 @@ impl<'a, S: TransactionSigner> GovernanceClient<'a, S> {
     pub fn initialize(&self, kprs_token: &Address, registry: &Address) -> Result<(), ClientError> {
         self.raw()
             .try_initialize(&self.signer.address(), kprs_token, registry)
-            .map_err(|e| ClientError::ContractError(alloc_format_error(e)))?
+            .map_err(governance_call_error)?
             .map_err(|e| ClientError::ContractError(alloc_format_error(e)))
     }
 
@@ -75,7 +86,7 @@ impl<'a, S: TransactionSigner> GovernanceClient<'a, S> {
     pub fn create_proposal(&self, action: &GovernableAction) -> Result<u64, ClientError> {
         self.raw()
             .try_create_proposal(&self.signer.address(), action)
-            .map_err(|e| ClientError::ContractError(alloc_format_error(e)))?
+            .map_err(governance_call_error)?
             .map_err(|e| ClientError::ContractError(alloc_format_error(e)))
     }
 
@@ -83,7 +94,7 @@ impl<'a, S: TransactionSigner> GovernanceClient<'a, S> {
     pub fn vote(&self, proposal_id: u64, choice: &VoteChoice) -> Result<(), ClientError> {
         self.raw()
             .try_vote(&self.signer.address(), &proposal_id, choice)
-            .map_err(|e| ClientError::ContractError(alloc_format_error(e)))?
+            .map_err(governance_call_error)?
             .map_err(|e| ClientError::ContractError(alloc_format_error(e)))
     }
 
@@ -91,7 +102,7 @@ impl<'a, S: TransactionSigner> GovernanceClient<'a, S> {
     pub fn evaluate_proposal(&self, proposal_id: u64) -> Result<ProposalStatus, ClientError> {
         self.raw()
             .try_evaluate_proposal(&proposal_id)
-            .map_err(|e| ClientError::ContractError(alloc_format_error(e)))?
+            .map_err(governance_call_error)?
             .map_err(|e| ClientError::ContractError(alloc_format_error(e)))
     }
 
@@ -99,7 +110,7 @@ impl<'a, S: TransactionSigner> GovernanceClient<'a, S> {
     pub fn queue_proposal(&self, proposal_id: u64) -> Result<u64, ClientError> {
         self.raw()
             .try_queue_proposal(&proposal_id)
-            .map_err(|e| ClientError::ContractError(alloc_format_error(e)))?
+            .map_err(governance_call_error)?
             .map_err(|e| ClientError::ContractError(alloc_format_error(e)))
     }
 
@@ -107,7 +118,7 @@ impl<'a, S: TransactionSigner> GovernanceClient<'a, S> {
     pub fn execute_proposal(&self, proposal_id: u64) -> Result<(), ClientError> {
         self.raw()
             .try_execute_proposal(&proposal_id)
-            .map_err(|e| ClientError::ContractError(alloc_format_error(e)))?
+            .map_err(governance_call_error)?
             .map_err(|e| ClientError::ContractError(alloc_format_error(e)))
     }
 
@@ -119,26 +130,26 @@ impl<'a, S: TransactionSigner> GovernanceClient<'a, S> {
     }
 
     /// Returns the contract admin address.
-    pub fn admin(&self) -> Result<Address, ClientError> {
+    pub fn admin(&self) -> Result<Option<Address>, ClientError> {
         self.raw()
             .try_admin()
-            .map_err(|e| ClientError::ContractError(alloc_format_error(e)))?
+            .map_err(governance_view_error)?
             .map_err(|e| ClientError::ContractError(alloc_format_error(e)))
     }
 
     /// Returns the configured KPRS governance token address.
-    pub fn kprs_token(&self) -> Result<Address, ClientError> {
+    pub fn kprs_token(&self) -> Result<Option<Address>, ClientError> {
         self.raw()
             .try_kprs_token()
-            .map_err(|e| ClientError::ContractError(alloc_format_error(e)))?
+            .map_err(governance_view_error)?
             .map_err(|e| ClientError::ContractError(alloc_format_error(e)))
     }
 
     /// Returns the configured KeeperRegistry address.
-    pub fn registry(&self) -> Result<Address, ClientError> {
+    pub fn registry(&self) -> Result<Option<Address>, ClientError> {
         self.raw()
             .try_registry()
-            .map_err(|e| ClientError::ContractError(alloc_format_error(e)))?
+            .map_err(governance_view_error)?
             .map_err(|e| ClientError::ContractError(alloc_format_error(e)))
     }
 
@@ -146,7 +157,7 @@ impl<'a, S: TransactionSigner> GovernanceClient<'a, S> {
     pub fn get_voting_power(&self, account: &Address) -> Result<i128, ClientError> {
         self.raw()
             .try_get_voting_power(account)
-            .map_err(|e| ClientError::ContractError(alloc_format_error(e)))?
+            .map_err(governance_call_error)?
             .map_err(|e| ClientError::ContractError(alloc_format_error(e)))
     }
 
@@ -154,7 +165,7 @@ impl<'a, S: TransactionSigner> GovernanceClient<'a, S> {
     pub fn get_proposal(&self, proposal_id: u64) -> Result<Proposal, ClientError> {
         self.raw()
             .try_get_proposal(&proposal_id)
-            .map_err(|e| ClientError::ContractError(alloc_format_error(e)))?
+            .map_err(governance_call_error)?
             .map_err(|e| ClientError::ContractError(alloc_format_error(e)))
     }
 }

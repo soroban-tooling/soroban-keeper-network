@@ -21,7 +21,7 @@ use crate::{
 };
 
 use crate::invariants::{
-    assert_admin_action_isolated, assert_fee_bounded, assert_lapsed_claim_is_expirable,
+    assert_admin_action_isolated, assert_all, assert_fee_bounded, assert_lapsed_claim_is_expirable,
     assert_solvent, assert_task_ids_monotonic, assert_withdrawal_live,
 };
 use proptest::prelude::*;
@@ -236,7 +236,7 @@ proptest! {
                                 let _ = s.registry.try_raise_slash_appeal(&keeper, &slash_id);
                                 let uphold = amount % 4 == 0;
                                 let _ = s.registry.try_resolve_slash_appeal(
-                                    &s.admin, &slash_id, &uphold,
+                                    &s.admin, &slash_id, &uphold, &None,
                                 );
                             }
                         }
@@ -561,6 +561,7 @@ proptest! {
                         &s.admin,
                         slash_id,
                         &(amount % 2 == 0),
+                        &None,
                     );
                 }
                 _ => {
@@ -834,6 +835,127 @@ proptest! {
             // it means "starting from state X, call Y is allowed/rejected
             // as documented." A full sequential model would track the
             // running status; that is backlog 0061's scope.
+        }
+    }
+
+    // E06/E07 stateful sequence over the named Step transitions, with
+    // dispute_window > 0 and min_stake > 0, asserting assert_all (I-1
+    // solvency across bonded stake, unbonding, pending credits, rewards,
+    // fees and open escrow) after every random step.
+    #[test]
+    fn property_step_sequence_staking_disputes_slashing_invariants(
+        raw_steps in prop::collection::vec(0u8..8, 1..12),
+        amounts in prop::collection::vec(1_i128..200_000, 1..12),
+    ) {
+        #[derive(Clone, Copy, Debug)]
+        enum Step {
+            StakeDeposit,
+            InitiateUnbond,
+            WithdrawStake,
+            Slash,
+            RaiseAppeal,
+            ResolveAppeal,
+            DisputeExecution,
+            ResolveDispute,
+        }
+        let steps: std::vec::Vec<Step> = raw_steps
+            .iter()
+            .map(|n| match n % 8 {
+                0 => Step::StakeDeposit,
+                1 => Step::InitiateUnbond,
+                2 => Step::WithdrawStake,
+                3 => Step::Slash,
+                4 => Step::RaiseAppeal,
+                5 => Step::ResolveAppeal,
+                6 => Step::DisputeExecution,
+                _ => Step::ResolveDispute,
+            })
+            .collect();
+
+        let s = setup_long_lived();
+        let token = token::Client::new(&s.env, &s.token_id);
+        let stake_token = token::StellarAssetClient::new(&s.env, &s.token_id);
+        let keeper = Address::generate(&s.env);
+        let treasury = Address::generate(&s.env);
+        s.registry.set_dispute_window(&s.admin, &500u32);
+        s.registry.set_min_stake(&s.admin, &1_000i128);
+        stake_token.mint(&keeper, &2_000_000i128);
+        s.registry.stake_deposit(&keeper, &1_000_000i128);
+
+        // One executed task so dispute steps have a pending credit to act on.
+        let mut task_ids: std::vec::Vec<u64> = std::vec::Vec::new();
+        let deadline = s.env.ledger().timestamp() + 3_600;
+        let id = s.registry.register_task(
+            &s.admin, &TaskType::Liquidation, &calldata(&s.env), &100_000i128,
+            &deadline, &1_000_000u32, &120u32, &None, &None,
+        );
+        task_ids.push(id);
+        s.registry.claim_task(&keeper, &id);
+        s.registry.execute_task(&keeper, &id, &Bytes::from_slice(&s.env, b"p"));
+
+        let mut open_slash: Option<u64> = None;
+        for (step, amount) in steps.iter().zip(amounts.iter()) {
+            match step {
+                Step::StakeDeposit => {
+                    stake_token.mint(&keeper, amount);
+                    let _ = s.registry.try_stake_deposit(&keeper, amount);
+                }
+                Step::InitiateUnbond => {
+                    let bonded = s.registry.keeper_stake(&keeper);
+                    if bonded > 1_000 && s.registry.pending_unbond(&keeper).is_none() {
+                        let req = (1 + amount % (bonded - 1_000)).min(bonded - 1_000);
+                        let _ = s.registry.try_initiate_unbond(&keeper, &req);
+                    }
+                }
+                Step::WithdrawStake => {
+                    if s.registry.pending_unbond(&keeper).is_some() {
+                        advance(&s.env, UNBOND_DELAY_LEDGERS, 0);
+                        let _ = s.registry.try_withdraw_stake(&keeper);
+                    }
+                }
+                Step::Slash => {
+                    let bonded = s.registry.keeper_stake(&keeper);
+                    if bonded > 0 && open_slash.is_none() {
+                        let amt = (1 + amount % bonded).min(bonded);
+                        if let Ok(Ok(slash_id)) = s.registry.try_slash(
+                            &s.admin, &keeper, &amt, &symbol_short!("test"), &treasury,
+                        ) {
+                            open_slash = Some(slash_id);
+                        }
+                    }
+                }
+                Step::RaiseAppeal => {
+                    if let Some(slash_id) = open_slash {
+                        let _ = s.registry.try_raise_slash_appeal(&keeper, &slash_id);
+                    }
+                }
+                Step::ResolveAppeal => {
+                    if let Some(slash_id) = open_slash.take() {
+                        let _ = s.registry.try_raise_slash_appeal(&keeper, &slash_id);
+                        stake_token.mint(&s.admin, &1_000_000i128);
+                        let _ = s.registry.try_resolve_slash_appeal(
+                            &s.admin, &slash_id, &(amount % 2 == 0),
+                        );
+                    }
+                }
+                Step::DisputeExecution => {
+                    if let Some(credit) =
+                        s.registry.pending_reward(&keeper).iter().find(|c| !c.disputed)
+                    {
+                        let _ = s.registry.try_dispute_execution(&s.admin, &credit.task_id);
+                    }
+                }
+                Step::ResolveDispute => {
+                    if let Some(credit) = s.registry.pending_reward(&keeper).iter().next() {
+                        let _ = s.registry.try_resolve_execution_dispute(
+                            &s.admin, &credit.task_id, &(amount % 2 == 0),
+                        );
+                    }
+                }
+            }
+            let balance = token.balance(&s.registry.address);
+            assert_all(&s.env, &s.registry, &task_ids, core::slice::from_ref(&keeper), balance)
+                .expect("assert_all must hold after every Step");
         }
     }
 }

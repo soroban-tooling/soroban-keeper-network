@@ -7,11 +7,19 @@
  */
 
 import { Address, rpc, xdr } from "@stellar/stellar-sdk";
-import { KeeperRegistryClient, NETWORK_PRESETS, isNetworkName } from "@soroban-keeper-network/sdk";
+import {
+  KeeperRegistryClient,
+  NETWORK_NAMES,
+  NETWORK_PRESETS,
+  isNetworkName,
+} from "@soroban-keeper-network/sdk";
 
 export function resolveNetwork(network) {
+  if (network === undefined || network === null || network === "") return "testnet";
   if (isNetworkName(network)) return network;
-  return "testnet";
+  throw new Error(
+    `Unknown network ${JSON.stringify(network)}. Valid networks: ${NETWORK_NAMES.join(", ")}`,
+  );
 }
 
 export function buildRpcServer({ network, rpcUrl }) {

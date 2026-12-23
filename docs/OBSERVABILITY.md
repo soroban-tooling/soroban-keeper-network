@@ -91,6 +91,7 @@ separate listener; otherwise `/metrics` is served on the API listener.
 | `soroban_indexer_cache_hit_ratio` | gauge | none | Ratio of cache hits to lookups | planned (#714) |
 | `soroban_indexer_rate_limit_rejections_total` | counter | none | Requests rejected by the rate limiter | planned (#714) |
 | `soroban_indexer_websocket_connections` | gauge | none | Currently open WebSocket connections | planned (#714) |
+| `soroban_indexer_websocket_rejections_total` | counter | `reason` | WebSocket upgrade requests rejected, by reason | shipped |
 
 ## Structured log fields
 
@@ -206,9 +207,9 @@ The defaults assume services running on the Docker host:
 | `PROM_RETENTION` | `30d` | Prometheus time series retention |
 | `PROMETHEUS_PORT` | `9090` | Host port for Prometheus |
 | `GRAFANA_PORT` | `3001` | Host port for Grafana |
-| `GRAFANA_ADMIN_PASSWORD` | `admin` | Initial Grafana admin password |
+| `GRAFANA_ADMIN_PASSWORD` | required | Initial Grafana admin password. Compose refuses to start Grafana when it is unset or empty; copy `ops/.env.example` to `ops/.env` and set a strong value. |
 
-Set them in the environment or in a `.env` file next to `ops/docker-compose.yml`, then start the stack as before. Compose substitutes them into the container, and the Prometheus entrypoint renders `prometheus.yml` from the template placeholders. For example:
+Copy `ops/.env.example` to `ops/.env`, set `GRAFANA_ADMIN_PASSWORD` to a strong password, and adjust the optional overrides as needed. You can also export the variables in the environment. Then start the stack as before. Compose substitutes them into the container, and the Prometheus entrypoint renders `prometheus.yml` from the template placeholders. For example:
 
 ```sh
 PROM_INDEXER_TARGET=indexer.internal:8080 \
@@ -231,6 +232,7 @@ Indexer metrics are exported by `/metrics` and are named by the indexer itself. 
 | `soroban_indexer_cache_hit_ratio` | gauge | none | Ratio of aggregate cache hits to lookups |
 | `soroban_indexer_rate_limit_rejections_total` | counter | none | Requests rejected by the API limiter |
 | `soroban_indexer_websocket_connections` | gauge | none | Open WebSocket connections |
+| `soroban_indexer_websocket_rejections_total` | counter | `reason` | WebSocket upgrade requests rejected, by reason |
 | `soroban_keeper_rpc_errors_total` | counter | service supplied | Keeper RPC failures |
 | `soroban_keeper_balance_stroops` | gauge | service supplied | Withdrawable keeper balance |
 | `soroban_keeper_round_duration_seconds` | gauge | service supplied | Duration of the last keeper round |
@@ -300,6 +302,7 @@ Served as Prometheus text on the API listener. Metrics are kept in one registry 
 | `soroban_indexer_cache_hit_ratio` | gauge | none | Leaderboard cache hits divided by lookups, 0 before any lookup |
 | `soroban_indexer_rate_limit_rejections_total` | counter | none | Responses rejected with 429 |
 | `soroban_indexer_websocket_connections` | gauge | none | Open WebSocket subscriptions |
+| `soroban_indexer_websocket_rejections_total` | counter | `reason` | WebSocket upgrade requests rejected, by reason |
 
 The indexer `/metrics` endpoint is tracked separately in issue #714. This document fixes the names it must export so dashboards and alerts do not need to change when that endpoint lands.
 

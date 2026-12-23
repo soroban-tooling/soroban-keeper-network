@@ -104,14 +104,12 @@ impl Treasury {
 
         list.remove(idx as u32);
         e.storage().instance().set(&DataKey::RecipientList, &list);
-        // Shares are zeroed (rather than removing the storage entry) so
-        // `recipient_shares` — and therefore `distribute` — immediately stops
-        // crediting a removed recipient. Balance and lifetime-received totals
-        // are left untouched: a removed recipient can still `withdraw`
+        // The shares entry is removed so `recipient_shares` — and therefore
+        // `distribute` — immediately stops crediting a removed recipient and
+        // no dead persistent entry remains. Balance and lifetime-received
+        // totals are left untouched: a removed recipient can still `withdraw`
         // whatever it already earned.
-        e.storage()
-            .persistent()
-            .set(&DataKey::RecipientShares(recipient.clone()), &0u32);
+        set_recipient_shares(&e, &recipient, 0);
         validate_recipient_set(&e, &list)?;
 
         emit_recipient_removed(&e, &recipient);

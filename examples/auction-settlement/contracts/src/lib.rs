@@ -87,8 +87,12 @@ impl AuctionContract {
         };
 
         env.storage().instance().set(&DataKey::AuctionCount, &count);
-        env.storage().persistent().set(&DataKey::Auction(count), &auction);
-        env.storage().persistent().extend_ttl(&DataKey::Auction(count), 1000, 100000);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Auction(count), &auction);
+        env.storage()
+            .persistent()
+            .extend_ttl(&DataKey::Auction(count), 1000, 100000);
 
         env.events().publish(
             (symbol_short!("auc_new"),),
@@ -150,12 +154,12 @@ impl AuctionContract {
         auction.highest_bidder = Some(bidder.clone());
         auction.highest_bid = amount;
 
-        env.storage().persistent().set(&DataKey::Auction(auction_id), &auction);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Auction(auction_id), &auction);
 
-        env.events().publish(
-            (symbol_short!("auc_bid"),),
-            (auction_id, bidder, amount),
-        );
+        env.events()
+            .publish((symbol_short!("auc_bid"),), (auction_id, bidder, amount));
 
         Ok(())
     }
@@ -204,7 +208,9 @@ impl AuctionContract {
         }
 
         auction.status = AuctionStatus::Settled;
-        env.storage().persistent().set(&DataKey::Auction(auction_id), &auction);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Auction(auction_id), &auction);
 
         Ok(())
     }

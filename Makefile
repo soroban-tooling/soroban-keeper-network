@@ -68,8 +68,8 @@ wasm: ## Build the release WASM contracts (matches CI)
 	cargo build --locked --release --target wasm32-unknown-unknown --package keeper-registry
 	cargo build --locked --release --target wasm32-unknown-unknown --package keeper-treasury
 	cargo build --locked --release --target wasm32-unknown-unknown --package time-window-condition
-	@if [ -f contracts/governance-token/Cargo.toml ]; then cargo build --locked --release --target wasm32-unknown-unknown --package governance-token; fi
-	@if [ -f contracts/governance/Cargo.toml ]; then PKG=$$(grep -m1 '^name = ' contracts/governance/Cargo.toml | cut -d'"' -f2); cargo build --locked --release --target wasm32-unknown-unknown --package "$$PKG"; fi
+	cargo build --locked --release --target wasm32-unknown-unknown --package keeper-governance
+	cargo build --locked --release --target wasm32-unknown-unknown --package governance-token
 
 optimize: wasm ## Build and optimize the WASM for deployment
 	stellar contract optimize --wasm $(WASM)
@@ -105,9 +105,9 @@ bot-test: sdk-ts ## Build the SDK then run the keeper bot's tests (matches CI) â
 bot-v2-test: sdk-ts ## Build the SDK then build, test and lint keeper-bot-v2 (matches CI)
 	cd examples/keeper-bot-v2 && npm ci --no-audit --no-fund && npm run build && npm test && npm run lint
 
-examples-test: ## Check every Node example has a test command and test batch-register (advisory CI job `examples`)
+examples-test: ## Check, build and test every example (advisory CI job `examples`; needs Node 24+, Rust, python3)
 	node scripts/check-example-tests.js
-	cd examples/batch-register && npm ci --no-audit --no-fund && npm test && npm run lint
+	bash scripts/test-examples.sh all
 
 rust-sdk: ## Test the Rust SDK crate (matches CI)
 	cargo test --package soroban-keeper-sdk --locked

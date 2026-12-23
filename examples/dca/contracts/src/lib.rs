@@ -115,7 +115,9 @@ impl DcaContract {
 
         env.storage().instance().set(&DataKey::PlanCount, &count);
         env.storage().persistent().set(&DataKey::Plan(count), &plan);
-        env.storage().persistent().extend_ttl(&DataKey::Plan(count), 1000, 100000);
+        env.storage()
+            .persistent()
+            .extend_ttl(&DataKey::Plan(count), 1000, 100000);
 
         env.events().publish(
             (symbol_short!("dca_new"),),
@@ -128,7 +130,11 @@ impl DcaContract {
     /// Execute the periodic DCA swap via keeper bot.
     ///
     /// CRITICAL CRITERION 1: Each period swaps a fixed amount, enforced on-chain!
-    pub fn execute_dca_swap(env: Env, plan_id: u64, min_amount_out: i128) -> Result<i128, DcaError> {
+    pub fn execute_dca_swap(
+        env: Env,
+        plan_id: u64,
+        min_amount_out: i128,
+    ) -> Result<i128, DcaError> {
         let mut plan: DcaPlan = env
             .storage()
             .persistent()
@@ -180,7 +186,9 @@ impl DcaContract {
             plan.status = DcaStatus::Completed;
         }
 
-        env.storage().persistent().set(&DataKey::Plan(plan_id), &plan);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Plan(plan_id), &plan);
 
         env.events().publish(
             (symbol_short!("dca_exec"),),
@@ -213,16 +221,14 @@ impl DcaContract {
         plan.remaining_deposit = 0;
         plan.status = DcaStatus::Cancelled;
 
-        env.storage().persistent().set(&DataKey::Plan(plan_id), &plan);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Plan(plan_id), &plan);
 
         // Refund all remaining unswapped token_in to owner
         if refund_amount > 0 {
             let token_in_client = token::Client::new(&env, &plan.token_in);
-            token_in_client.transfer(
-                &env.current_contract_address(),
-                &owner,
-                &refund_amount,
-            );
+            token_in_client.transfer(&env.current_contract_address(), &owner, &refund_amount);
         }
 
         env.events().publish(

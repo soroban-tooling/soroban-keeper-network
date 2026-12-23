@@ -75,6 +75,22 @@ impl Treasury {
             .unwrap_or(0i128)
     }
 
+    /// Sum of all currently-unwithdrawn recipient balances.
+    pub fn total_unwithdrawn(e: Env) -> i128 {
+        total_unwithdrawn(&e)
+    }
+
+    /// Tokens held directly by the treasury that have not yet been allocated
+    /// to any recipient balance.
+    pub fn unallocated_balance(e: Env) -> i128 {
+        match reward_token(&e) {
+            Ok(token) => token
+                .balance(&e.current_contract_address())
+                .saturating_sub(total_unwithdrawn(&e)),
+            Err(_) => 0i128,
+        }
+    }
+
     /// Maximum number of recipients `distribute` will iterate. See
     /// [`MAX_RECIPIENTS`].
     pub fn max_recipients(_e: Env) -> u32 {

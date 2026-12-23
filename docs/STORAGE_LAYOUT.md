@@ -23,7 +23,7 @@ Two mechanics matter here:
 So the lever this repo has is: which fields get re-serialized on writes they
 don't need, and does the field count justify a second entry's fixed overhead.
 
-## Current persisted `Task` record (contract VERSION 6)
+## Current persisted `Task` record (contract VERSION 7)
 
 `DataKey::Task(task_id)` stores one `Task` value with the following fields:
 
@@ -60,7 +60,7 @@ compatibility signal; an in-place WASM update alone is not a migration.
 ## Q1 — Is `claim_ledger` (or any field) redundant?
 
 **No.** `claim_ledger` is read every time `lock_expired` is evaluated
-(`contracts/keeper-registry/src/lib.rs`, `lock_expired`), and that happens on
+(`contracts/keeper-registry/src/internal.rs`, `lock_expired`), and that happens on
 every subsequent `claim_task` or `cancel_task` call against an already-claimed
 task — not just once. A second keeper attempting to re-claim (or the owner
 attempting to cancel) five ledgers after the first claim needs the exact same
@@ -84,7 +84,7 @@ expiry, `ttl_ledgers`/`lock_ledgers` by `save_task`'s `extend_ttl` and
 
 **Yes, for the write side — this is the one worth acting on.**
 
-`save_task` (`contracts/keeper-registry/src/lib.rs:375`) unconditionally
+`save_task` (`contracts/keeper-registry/src/internal.rs`) unconditionally
 re-writes the *entire* `Task` struct, including `calldata` (up to
 `MAX_CALLDATA_LEN` = 1024 bytes) and `task_type`, on every lifecycle
 mutation. Checking each caller of `save_task`:
@@ -129,6 +129,10 @@ in its own scoped issue with migration analysis, not decided here.
 [0204-task-storage-hot-cold-split.md](../.github/backlog/issues/0204-task-storage-hot-cold-split.md).
 
 ## Q3 — Where should the E04 verifier field live, once it exists?
+
+*(Historical survey note: `Task.verifier: Option<Address>` has since been
+implemented directly on `Task`, as shown in the table above. The analysis below
+is preserved for context.)*
 
 This repo has not yet implemented the verifier field (`docs/VERIFIER_DESIGN.md`
 is a proposed design; `Task` has no `verifier` field today). Answering
@@ -244,6 +248,7 @@ either:
 | `PendingReward(Address)` | persistent | `Vec<PendingCredit>` | `add_pending_credit`, `finalize_rewards`, `dispute_execution`, `resolve_execution_dispute`; removed when empty | 50,000 / 100,000 via the single `save_pending_credits` helper on every write | **FUNDS LOST** — undisputed credits can no longer finalize or be withdrawn |
 | `SlashHistory(Address)` | persistent | `SlashHistory` | `write_slash_history` | `KEEPER_STAKE_BUMP_THRESHOLD` 50,000 / 100,000 | informational only — no direct fund loss |
 | `ReputationFloor` | instance | `u32` | `set_reputation_floor` | shared instance TTL | floor silently reads as 0, not a direct fund loss |
+| `PendingAdmin` | instance | `Address` | `propose_admin`, `accept_admin`, `cancel_admin_transfer` | shared instance TTL, bumped on every mutation | pending transfer lost; current admin stays in place and the handoff can be re-proposed |
 | `ReputationKey::Keeper(Address)` | persistent | `ReputationRecord` | `reputation::update` (success / missed claim) | `REPUTATION_TTL_THRESHOLD` 50,000 / `REPUTATION_TTL_LEDGERS` 6,300,000 on every write | informational only — score resets to zero, no direct fund loss, but a keeper above an admin-set floor loses eligibility |
 <!-- END REGISTRY KEY MATRIX -->
 
@@ -257,10 +262,30 @@ either:
 | `RewardToken` | instance | `Address` | `initialize` | shared instance TTL | no transfer possible |
 | `RecipientList` | instance | `Vec<Address>` | `add_recipient`, `remove_recipient` | shared instance TTL | recipients can no longer be enumerated |
 | `TotalDistributed` | instance | `i128` | `accrue_total_distributed` | shared instance TTL | indexer reconciliation figure lost; no direct fund loss |
+| `TotalUnwithdrawn` | instance | `i128` | `credit_recipient`, `withdraw` | shared instance TTL | `unallocated_balance` calculation would treat unwithdrawn liabilities as unallocated until restored |
 | `RecipientShares(Address)` | persistent | `u32` | `set_recipient_shares` (add/update/remove) | 50,000 / 100,000 on every write via the single helper | no further distributions to that recipient; already-credited balances unaffected |
 | `RecipientBalance(Address)` | persistent | `i128` | `credit_recipient` (distribute), zeroed by `withdraw` | 50,000 / 100,000 on credit; withdrawal zeroes without extending | **FUNDS LOST** — credited balance cannot be withdrawn |
 | `RecipientReceivedTotal(Address)` | persistent | `i128` | `credit_recipient` | 50,000 / 100,000 on every write | informational only — no direct fund loss |
 <!-- END TREASURY KEY MATRIX -->
+
+## Governance keys (`contracts/governance/src/lib.rs`)
+
+| Key | Storage | Value | TTL policy |
+| --- | --- | --- | --- |
+| `Admin` | instance | `Address` | shared instance TTL (`100_000` / `300_000`) |
+| `Initialized` | instance | `bool` | shared instance TTL (`100_000` / `300_000`) |
+| `KprsToken` | instance | `Address` | shared instance TTL (`100_000` / `300_000`) |
+| `Registry` | instance | `Address` | shared instance TTL (`100_000` / `300_000`) |
+| `Treasury` | instance | `Address` | shared instance TTL (`100_000` / `300_000`) |
+| `ProposalThreshold` | instance | `i128` | shared instance TTL (`100_000` / `300_000`) |
+| `VotingPeriod` | instance | `u32` | shared instance TTL (`100_000` / `300_000`) |
+| `TimelockDelay` | instance | `u32` | shared instance TTL (`100_000` / `300_000`) |
+| `QuorumBps` | instance | `u32` | shared instance TTL (`100_000` / `300_000`) |
+| `ProposalCount` | instance | `u64` | shared instance TTL (`100_000` / `300_000`) |
+| `TotalSupply` | instance | `i128` | shared instance TTL (`100_000` / `300_000`) |
+| `Proposal(u64)` | persistent | `Proposal` | `PERSISTENT_BUMP_THRESHOLD` `100_000` / `PERSISTENT_BUMP_LEDGERS` `300_000` on every write |
+| `Vote(u64, Address)` | persistent | `VoteRecord` | `PERSISTENT_BUMP_THRESHOLD` `100_000` / `PERSISTENT_BUMP_LEDGERS` `300_000` on vote |
+| `VoterPower(u64, Address)` | persistent | `i128` | reserved key (unused on current `main`) |
 
 ## Expiry-loses-funds entries, behaviourally verified
 

@@ -175,25 +175,25 @@ pub enum EventPayload {
     },
 
     // ── governance (issue #504 / #505) ───────────────────────────────────────
-    /// `(proposed, proposer, proposal_id)` — `(eta,)`
+    /// `("proposed", "gov")` — `(proposal_id, proposer, voting_end)`
     ProposalCreated {
         proposal_id: u64,
         proposer: String,
         eta: u64,
         action: Option<String>,
     },
-    /// `(vote_cast, voter, proposal_id)` — `(support,)`
+    /// `("vcast", "gov")` — `(proposal_id, voter, support, voting_power)`
     VoteCast {
         proposal_id: u64,
         voter: String,
         support: u32,
         voting_power: Option<i128>,
     },
-    /// `(proposal_executed, proposal_id)`
+    /// `("executed", "gov")` — `(proposal_id,)`
     ProposalExecuted { proposal_id: u64 },
-    /// `(proposal_exec_failed, proposal_id)`
+    /// `("exfail", "gov")` — `(proposal_id, error_code)` (helper only; not yet emitted)
     ProposalExecutionFailed { proposal_id: u64 },
-    /// `(proposal_cancelled, proposal_id)`
+    /// `("cancel", "gov")` — `(proposal_id,)` (helper only; not yet emitted)
     ProposalCancelled { proposal_id: u64 },
 }
 
@@ -227,10 +227,10 @@ impl EventPayload {
             Self::Slashed { .. } => ("slash", "stake"),
             Self::ReputationUpdated { .. } => ("update", "reputation"),
             Self::ProposalCreated { .. } => ("proposed", "gov"),
-            Self::VoteCast { .. } => ("vote_cast", "gov"),
-            Self::ProposalExecuted { .. } => ("proposal_executed", "gov"),
-            Self::ProposalExecutionFailed { .. } => ("proposal_exec_failed", "gov"),
-            Self::ProposalCancelled { .. } => ("proposal_cancelled", "gov"),
+            Self::VoteCast { .. } => ("vcast", "gov"),
+            Self::ProposalExecuted { .. } => ("executed", "gov"),
+            Self::ProposalExecutionFailed { .. } => ("exfail", "gov"),
+            Self::ProposalCancelled { .. } => ("cancel", "gov"),
         };
         EventTopic { verb, noun }
     }

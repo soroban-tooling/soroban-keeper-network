@@ -35,4 +35,10 @@ pub(crate) const RECIPIENT_BALANCE_BUMP_THRESHOLD: u32 = 50_000;
 
 /// Semantic version of the contract logic. Bumped on behavior changes so
 /// off-chain clients and indexers can detect which ABI they are talking to.
-pub const VERSION: u32 = 1;
+///
+/// - `1` — initial recipient-share distribution surface.
+/// - `2` — E23 additive ABI surface: `distribute_balance` /
+///   `unallocated_balance` and two-step admin transfer
+///   (`propose_admin`/`accept_admin`); mutating calls enforce
+///   `NotInitialized` before initialization and renew TTLs consistently.
+pub const VERSION: u32 = 2;

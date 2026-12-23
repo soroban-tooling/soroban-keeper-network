@@ -8,15 +8,20 @@ Every event publishes topic symbols conforming to Soroban's `symbol_short!` lite
 
 | Event | Emitted by | Topics | Data (in order, with type) |
 |---|---|---|---|
-| `ProposalCreated` | `propose` | `("proposed", "gov")` | `(proposal_id: u64, proposer: Address, eta: u64)` |
-| `VoteCast` | `cast_vote` | `("vcast", "gov")` | `(proposal_id: u64, voter: Address, support: u32, voting_power: i128)` |
-| `ProposalPassed` | `record_outcome` | `("passed", "gov")` | `(proposal_id: u64, votes_for: i128, votes_against: i128, votes_abstain: i128)` |
-| `ProposalDefeated` | `record_outcome` | `("defeat", "gov")` | `(proposal_id: u64, votes_for: i128, votes_against: i128, votes_abstain: i128)` |
+| `Initialized` | `initialize` | `("init", "gov")` | `(admin: Address, kprs_token: Address, registry: Address)` |
+| `ProposalCreated` | `create_proposal` | `("proposed", "gov")` | `(proposal_id: u64, proposer: Address, voting_end: u64)` |
+| `VoteCast` | `vote` | `("vcast", "gov")` | `(proposal_id: u64, voter: Address, support: u32, voting_power: i128)` |
+| `ProposalPassed` | `evaluate_proposal` | `("passed", "gov")` | `(proposal_id: u64, votes_for: i128, votes_against: i128, votes_abstain: i128)` |
+| `ProposalDefeated` | `evaluate_proposal` | `("defeat", "gov")` | `(proposal_id: u64, votes_for: i128, votes_against: i128, votes_abstain: i128)` |
 | `ProposalQueued` | `queue_proposal` | `("queued", "gov")` | `(proposal_id: u64, eta: u64)` |
 | `ProposalExecuted` | `execute_proposal` | `("executed", "gov")` | `(proposal_id: u64,)` |
-| `ProposalExecutionFailed` | `execute_proposal` | `("exfail", "gov")` | `(proposal_id: u64, error_code: u32)` |
-| `ProposalCancelled` | `cancel_proposal` | `("cancel", "gov")` | `(proposal_id: u64,)` |
-| `AdminMigrated` | `accept_admin` | `("admin_migrated", current_admin, governance_addr)` | `(registry: Address,)` |
+| `AppealReserveFunded` | `fund_appeal_reserve` | `("funded", "gov")` | `(funder: Address, amount: i128)` |
+| `AdminMigrated` | `accept_admin` | `("migrated", "gov")` | `(current_admin: Address, governance: Address, registry: Address)` |
+
+Helpers `emit_proposal_exec_failed` (`("exfail", "gov")`) and
+`emit_proposal_cancelled` (`("cancel", "gov")`) exist in `events.rs` for
+future entry points; no current entry point emits them, and there is no
+governance `upgrade` or `cancel_proposal` entry point yet.
 
 ---
 
@@ -49,7 +54,7 @@ The complete lifecycle and state of any proposal can be deterministically recons
 
 1. **`ProposalCreated` (`("proposed", "gov")`)**:
    - Initializes a new proposal entry with `id = proposal_id`, `proposer = proposer`, and status `Active`.
-   - Records the snapshot ledger sequence and initial vote tallies (`for = 0`, `against = 0`, `abstain = 0`).
+   - Records the voting-end ledger and initial vote tallies (`for = 0`, `against = 0`, `abstain = 0`).
 
 2. **`VoteCast` (`("vcast", "gov")`)**:
    - Records an individual vote by `voter` with `support` (`0 = Against`, `1 = For`, `2 = Abstain`) and weight `voting_power`.
@@ -63,10 +68,7 @@ The complete lifecycle and state of any proposal can be deterministically recons
    - Updates status to `Queued` with execution unlock time `eta`.
    - Starts the mandatory timelock countdown.
 
-5. **`ProposalExecuted` / `ProposalExecutionFailed` (`("executed", "gov")` / `("exfail", "gov")`)**:
-   - Finalizes status to `Executed` or records downstream failure with `error_code`.
+5. **`ProposalExecuted` (`("executed", "gov")`)**:
+   - Finalizes status to `Executed`.
 
-6. **`ProposalCancelled` (`("cancel", "gov")`)**:
-   - Updates status to `Cancelled`.
-
-This replay pattern is validated in `contracts/governance/src/test.rs` under `test_full_lifecycle_history_reconstruction_from_events`.
+Event topics are asserted in `contracts/governance/src/test.rs` under `test_governance_events_use_two_symbol_schema`.

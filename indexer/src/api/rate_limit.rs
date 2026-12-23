@@ -352,7 +352,7 @@ mod tests {
     async fn router_absent_key_charges_ip_and_allows_public_endpoint() {
         let state = test_state().await;
         let limiter = Arc::new(RateLimiter::new(1, 2, state.api_keys.clone()));
-        let app = router_with_limiter(state, limiter.clone());
+        let app = router_with_limiter(state, limiter.clone(), &[]);
 
         let req = Request::builder()
             .uri("/v1/health")
@@ -389,7 +389,7 @@ mod tests {
             .await
             .expect("issue key");
         let limiter = Arc::new(RateLimiter::new(1, 2, state.api_keys.clone()));
-        let app = router_with_limiter(state, limiter.clone());
+        let app = router_with_limiter(state, limiter.clone(), &[]);
 
         let req = Request::builder()
             .uri("/v1/health")
@@ -410,7 +410,7 @@ mod tests {
     async fn router_invalid_key_returns_401_and_allocates_zero_buckets() {
         let state = test_state().await;
         let limiter = Arc::new(RateLimiter::new(10, 20, state.api_keys.clone()));
-        let app = router_with_limiter(state, limiter.clone());
+        let app = router_with_limiter(state, limiter.clone(), &[]);
 
         let req = Request::builder()
             .uri("/v1/health")
@@ -447,7 +447,7 @@ mod tests {
             .await
             .expect("issue key");
         let limiter = Arc::new(RateLimiter::new(10, 20, state.api_keys.clone()));
-        let app = router_with_limiter(state.clone(), limiter.clone());
+        let app = router_with_limiter(state.clone(), limiter.clone(), &[]);
 
         let req = Request::builder()
             .uri("/v1/health")

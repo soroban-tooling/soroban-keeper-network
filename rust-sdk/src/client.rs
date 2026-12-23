@@ -5,7 +5,9 @@
 use crate::error::CallContext;
 use crate::retry::{default_classify, ErrorClass, RetryPolicy, RpcCallError, TransportError};
 use crate::signing::TransactionSigner;
-pub use crate::types::{BatchTaskParams, PendingCredit, SlashRecord, Task, UnbondRequest};
+pub use crate::types::{
+    BatchTaskParams, PendingCredit, ReputationRecord, SlashRecord, Task, UnbondRequest,
+};
 use keeper_registry::KeeperError;
 use soroban_sdk::xdr::ScVal;
 use soroban_sdk::{Address, Bytes, Env, IntoVal, Symbol, TryFromVal, TryIntoVal, Val, Vec};
@@ -65,13 +67,16 @@ impl<'a, S: TransactionSigner> KeeperClient<'a, S> {
         raw_client.get_tasks_range(&start_id, &limit)
     }
 
-    /// Retrieve a keeper's reputation score.
-    pub fn keeper_reputation(&self, keeper: &Address) -> u32 {
-        self.env.invoke_contract(
-            &self.contract_id,
-            &soroban_sdk::Symbol::new(self.env, "keeper_reputation"),
-            soroban_sdk::vec![self.env, keeper.to_val()],
-        )
+    /// Retrieve a keeper's stored reputation record.
+    pub fn keeper_reputation(&self, keeper: &Address) -> ReputationRecord {
+        let raw_client = keeper_registry::KeeperRegistryClient::new(self.env, &self.contract_id);
+        raw_client.keeper_reputation(keeper)
+    }
+
+    /// Retrieve a keeper's reputation record decayed to the current ledger.
+    pub fn effective_reputation(&self, keeper: &Address) -> ReputationRecord {
+        let raw_client = keeper_registry::KeeperRegistryClient::new(self.env, &self.contract_id);
+        raw_client.effective_reputation(keeper)
     }
 
     // ── Issue #334: Admin Entry Points ───────────────────────────────────────
@@ -721,6 +726,13 @@ impl<T: RpcTransport> KeeperRegistryClient<T> {
             .map_err(|e| RegistryClientError::Decode(format!("could not encode argument: {e:?}")))
     }
 
+    fn encode_optional_address(value: Option<Address>) -> ScVal {
+        match value {
+            Some(address) => ScVal::from(address),
+            None => ScVal::Void,
+        }
+    }
+
     async fn simulate(
         &self,
         request: &InvocationRequest,
@@ -813,6 +825,24 @@ impl<T: RpcTransport> KeeperRegistryClient<T> {
         self.read("is_paused", vec![]).await
     }
 
+    /// Stored reputation record for `keeper`.
+    pub async fn keeper_reputation(
+        &self,
+        keeper: &Address,
+    ) -> Result<ReputationRecord, RegistryClientError> {
+        self.read("keeper_reputation", vec![ScVal::from(keeper.clone())])
+            .await
+    }
+
+    /// Reputation record for `keeper`, lazily decayed to the current ledger.
+    pub async fn effective_reputation(
+        &self,
+        keeper: &Address,
+    ) -> Result<ReputationRecord, RegistryClientError> {
+        self.read("effective_reputation", vec![ScVal::from(keeper.clone())])
+            .await
+    }
+
     /// Admin-only: updates the platform fee. Signed by the configured signer.
     pub async fn set_fee_bps(&self, new_bps: u32) -> Result<(), RegistryClientError> {
         let admin = self
@@ -833,6 +863,7 @@ impl<T: RpcTransport> KeeperRegistryClient<T> {
         ttl_ledgers: u32,
         lock_ledgers: u32,
         verifier: Option<Address>,
+        condition: Option<Address>,
     ) -> Result<u64, RegistryClientError> {
         let owner = self.signer_arg().map_err(|e| {
             e.in_call(CallContext::new(
@@ -845,7 +876,7 @@ impl<T: RpcTransport> KeeperRegistryClient<T> {
             vec![
                 owner,
                 self.encode(task_type)?,
-                self.encode(calldata)?,
+                ScVal::from(&calldata),
                 ScVal::I128(soroban_sdk::xdr::Int128Parts {
                     hi: (reward >> 64) as i64,
                     lo: reward as u64,
@@ -853,7 +884,8 @@ impl<T: RpcTransport> KeeperRegistryClient<T> {
                 ScVal::U64(deadline),
                 ScVal::U32(ttl_ledgers),
                 ScVal::U32(lock_ledgers),
-                self.encode(verifier)?,
+                Self::encode_optional_address(verifier),
+                Self::encode_optional_address(condition),
             ],
         )
         .await

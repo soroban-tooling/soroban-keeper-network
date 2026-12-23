@@ -4,8 +4,9 @@ use soroban_sdk::{testutils::Address as _, token, Address, Bytes, Env};
 
 use super::common::*;
 use crate::{
-    KeeperError, KeeperRegistry, KeeperRegistryClient, TaskStatus, TaskType, MAX_CALLDATA_LEN,
-    MAX_LOCK_LEDGERS, MIN_LOCK_LEDGERS, MIN_TTL_LEDGERS, TTL_SAFETY_MARGIN_LEDGERS,
+    DataKey, KeeperError, KeeperRegistry, KeeperRegistryClient, Task, TaskStatus, TaskType,
+    MAX_CALLDATA_LEN, MAX_LOCK_LEDGERS, MIN_LOCK_LEDGERS, MIN_TTL_LEDGERS,
+    TTL_SAFETY_MARGIN_LEDGERS,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -501,5 +502,61 @@ fn test_register_task_ttl_ledgers_at_min_is_subsumed_by_deadline_rule() {
             &None,
         ),
         Err(Ok(KeeperError::TtlTooShort))
+    );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// extend_deadline validation & TTL recomputation (issue #993)
+// ─────────────────────────────────────────────────────────────────────────────
+
+#[test]
+fn test_extend_deadline_rejects_past_timestamp_even_after_old_deadline() {
+    use soroban_sdk::testutils::Ledger as _;
+
+    let s = setup();
+    let initial_deadline = s.env.ledger().timestamp() + 100;
+    let id = s.registry.register_task(
+        &s.admin,
+        &TaskType::Custom,
+        &calldata(&s.env),
+        &1_000_000i128,
+        &initial_deadline,
+        &DEFAULT_TTL_LEDGERS,
+        &120u32,
+        &None,
+        &None,
+    );
+
+    // Move time far past initial_deadline.
+    s.env.ledger().set_timestamp(initial_deadline + 1_000);
+    // Strictly after old deadline, but still <= current timestamp.
+    assert_eq!(
+        s.registry
+            .try_extend_deadline(&s.admin, &id, &(initial_deadline + 500)),
+        Err(Ok(KeeperError::DeadlinePassed))
+    );
+}
+
+#[test]
+fn test_extend_deadline_recomputes_ttl_and_checks_overflow() {
+    let s = setup();
+    let id = register_default_task(&s);
+    let initial_task = s.registry.get_task(&id);
+
+    // Extend far into the future so required_ttl_ledgers exceeds initial ttl_ledgers.
+    let far_deadline = s.env.ledger().timestamp() + 10_000_000;
+    s.registry.extend_deadline(&s.admin, &id, &far_deadline);
+    let updated = s.registry.get_task(&id);
+    assert_eq!(updated.deadline, far_deadline);
+    assert_eq!(updated.status, TaskStatus::Pending);
+    assert!(
+        updated.ttl_ledgers > initial_task.ttl_ledgers,
+        "ttl_ledgers must grow to cover the extended deadline"
+    );
+
+    // Extreme deadline whose required TTL exceeds u32::MAX must return ArithmeticOverflow.
+    assert_eq!(
+        s.registry.try_extend_deadline(&s.admin, &id, &u64::MAX),
+        Err(Ok(KeeperError::ArithmeticOverflow))
     );
 }

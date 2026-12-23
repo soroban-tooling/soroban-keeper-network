@@ -117,6 +117,7 @@ impl<S: EventSource> Service<S> {
             ),
             config.rate_limit_per_second,
             config.rate_limit_burst,
+            &config.allowed_origins,
         );
         let mut http_stop = stop_rx;
         let http = axum::serve(
@@ -254,6 +255,7 @@ mod tests {
             cache_ttl_secs: 0,
             rate_limit_per_second: 1_000,
             rate_limit_burst: 1_000,
+            allowed_origins: Vec::new(),
             shutdown_drain_secs: 5,
             max_healthy_lag_ledgers: 60,
             log_format: LogFormat::Human,

@@ -87,11 +87,39 @@ pub(crate) fn record_missed_claim(e: &Env, keeper: &Address) {
     update(e, keeper, false);
 }
 
+/// Reverts one previously recorded execution success after an upheld dispute
+/// (#995), decrementing `successes` via saturating subtraction, recomputing
+/// `score_bps`, updating `last_updated_ledger`, and renewing the entry TTL.
+pub(crate) fn revert_success(e: &Env, keeper: &Address) {
+    let key = ReputationKey::Keeper(keeper.clone());
+    let mut record: ReputationRecord = e
+        .storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or_else(ReputationRecord::zero);
+    record.successes = record.successes.saturating_sub(1);
+    record.last_updated_ledger = e.ledger().sequence();
+    record.recompute();
+    e.storage().persistent().set(&key, &record);
+    e.storage()
+        .persistent()
+        .extend_ttl(&key, REPUTATION_TTL_THRESHOLD, REPUTATION_TTL_LEDGERS);
+}
+
 pub(crate) fn stored_record(e: &Env, keeper: &Address) -> ReputationRecord {
     e.storage()
         .persistent()
         .get(&ReputationKey::Keeper(keeper.clone()))
         .unwrap_or_else(ReputationRecord::zero)
+}
+
+pub(crate) fn renew_reputation_ttl(e: &Env, keeper: &Address) {
+    let key = ReputationKey::Keeper(keeper.clone());
+    if e.storage().persistent().has(&key) {
+        e.storage()
+            .persistent()
+            .extend_ttl(&key, REPUTATION_TTL_THRESHOLD, REPUTATION_TTL_LEDGERS);
+    }
 }
 
 pub(crate) fn reputation_floor_bps(e: &Env) -> u32 {

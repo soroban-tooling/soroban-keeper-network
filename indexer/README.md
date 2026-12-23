@@ -45,6 +45,7 @@ problems at once and exits, rather than failing later inside the ingest loop.
 | `INDEXER_BACKFILL_PAGE_SIZE` | no | `200` | Ledgers per page during backfill |
 | `INDEXER_RATE_LIMIT_PER_SECOND` | no | `20` | Sustained API requests per second allowed per client |
 | `INDEXER_RATE_LIMIT_BURST` | no | `40` | API request burst allowed per client |
+| `INDEXER_CORS_ORIGINS` | no | unset | Comma-separated browser origins allowed for CORS (e.g. `https://dashboard.example.org`); no origins are allowed by default and wildcards are rejected |
 | `INDEXER_MAX_HEALTHY_LAG_LEDGERS` | no | `60` | Ingestion lag, in ledgers, beyond which the health check reports unhealthy |
 | `INDEXER_SHUTDOWN_DRAIN_SECS` | no | `30` | Max seconds a SIGINT/SIGTERM shutdown waits for an in-flight ingestion pass to finish and checkpoint before exiting anyway |
 | `INDEXER_LOG` | no | `info` | `tracing` filter directive |
@@ -122,6 +123,7 @@ secrets, but they still describe your deployment.
 | `soroban_indexer_cache_hit_ratio` | gauge | none | Leaderboard cache hits divided by lookups; `0` before any lookup |
 | `soroban_indexer_rate_limit_rejections_total` | counter | none | Responses rejected with 429 |
 | `soroban_indexer_websocket_connections` | gauge | none | Open WebSocket subscriptions |
+| `soroban_indexer_websocket_rejections_total` | counter | `reason` | WebSocket upgrade requests rejected, by reason |
 
 Route labels come from the router's matched template. Unmatched paths are
 collapsed by replacing long identifier-like segments, so a caller cannot create

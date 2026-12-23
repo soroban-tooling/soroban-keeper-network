@@ -17,6 +17,7 @@ export const METRIC_CATALOG = Object.freeze({
     family("soroban_indexer_cache_hit_ratio", "gauge", "Ratio of cache hits to lookups.", []),
     family("soroban_indexer_rate_limit_rejections_total", "counter", "Requests rejected by the rate limiter.", []),
     family("soroban_indexer_websocket_connections", "gauge", "Currently open WebSocket connections.", []),
+    family("soroban_indexer_websocket_rejections_total", "counter", "WebSocket upgrade requests rejected, by reason.", ["reason"]),
   ]),
   keeper: Object.freeze([
     family("soroban_keeper_tasks_evaluated_total", "counter", "Total candidate tasks evaluated.", []),

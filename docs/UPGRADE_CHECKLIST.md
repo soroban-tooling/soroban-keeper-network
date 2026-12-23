@@ -501,3 +501,10 @@ Print or bookmark this summary for quick reference during the upgrade:
 - [INDEXER_DEPLOYMENT.md](INDEXER_DEPLOYMENT.md) — indexer update procedures
 - [constants.rs](../contracts/keeper-registry/src/constants.rs) — VERSION history and comments
 - [admin.rs](../contracts/keeper-registry/src/admin.rs) — upgrade entry point implementation
+
+## v7-to-v8 upgrade (E23)
+
+- [ ] Confirm the deployed registry reports `version() == 7` before upgrading and `8` after.
+- [ ] Confirm the treasury companion reports `version() == 2` after its upgrade (its version sequence is independent of the registry's).
+- [ ] No storage migration is required: E23 is additive (`propose_admin`/`accept_admin`, `matured_pending_rewards`/`total_pending_rewards`, `renew_task_ttl`/`renew_keeper_ttl`; treasury `distribute_balance`/`unallocated_balance`).
+- [ ] Update client version gates to accept registry `8` and treasury `2`.

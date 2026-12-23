@@ -95,8 +95,10 @@ impl<S: EventSource> Backfiller<S> {
         ledgers.dedup();
 
         for ledger in ledgers {
-            if let Observation::Discrepant(discrepancy) =
-                self.detector.observe(ledger, events).await?
+            if let Observation::Discrepant(discrepancy) = self
+                .detector
+                .observe(&self.contract_id, ledger, events)
+                .await?
             {
                 return Err(LedgerDiscrepancyError(discrepancy).into());
             }
@@ -153,12 +155,18 @@ impl<S: EventSource> Backfiller<S> {
             let outcome = self.ingestor.ingest_batch(&page.events).await?;
             report.absorb(outcome);
 
-            // Advance by the page width rather than by the highest ledger that
-            // happened to contain an event: a range with no events still has
-            // to be marked as scanned, or the walk would never terminate.
-            let scanned_through = page
-                .latest_ledger_scanned
-                .max(next.saturating_add(self.page_size - 1).min(tip));
+            // Never trust a reported `latest_ledger_scanned` beyond the end of
+            // the requested window when advancing the checkpoint: if the RPC
+            // returns a truncated page while reporting a tip further ahead,
+            // jumping to that tip would permanently skip unreturned events.
+            let window_end = next.saturating_add(self.page_size - 1).min(tip);
+            let is_potentially_truncated = page.events.len() >= self.page_size as usize;
+            let scanned_through = if is_potentially_truncated {
+                let max_event_ledger = page.events.iter().map(|e| e.ledger).max().unwrap_or(next);
+                max_event_ledger.min(window_end).max(next)
+            } else {
+                window_end
+            };
 
             report.last_ledger = scanned_through;
             self.ingestor
@@ -213,19 +221,50 @@ impl<S: EventSource> Backfiller<S> {
         max_drain: Duration,
         mut shutdown: Pin<Box<dyn Future<Output = ()> + Send>>,
     ) -> Result<()> {
+        let mut backoff = poll_interval;
+        let max_backoff = poll_interval.saturating_mul(8);
+
         loop {
             let pass = self.run_to_tip(configured_start);
             tokio::pin!(pass);
 
-            tokio::select! {
+            let delay = tokio::select! {
                 biased;
                 result = &mut pass => {
-                    self.log_pass(&result?);
+                    match result {
+                        Ok(report) => {
+                            self.log_pass(&report);
+                            backoff = poll_interval;
+                            poll_interval
+                        }
+                        Err(err) => {
+                            if err.downcast_ref::<LedgerDiscrepancyError>().is_some() {
+                                return Err(err);
+                            }
+                            tracing::warn!(
+                                error = %format!("{err:#}"),
+                                retry_in_secs = backoff.as_secs_f64(),
+                                "transient ingestion error; keeping service alive and retrying after backoff",
+                            );
+                            let wait = backoff;
+                            backoff = backoff.saturating_mul(2).min(max_backoff);
+                            wait
+                        }
+                    }
                 }
                 _ = &mut shutdown => {
                     tracing::info!("shutdown requested; draining the in-flight ingestion pass");
                     match tokio::time::timeout(max_drain, &mut pass).await {
-                        Ok(result) => self.log_pass(&result?),
+                        Ok(Ok(report)) => self.log_pass(&report),
+                        Ok(Err(err)) => {
+                            if err.downcast_ref::<LedgerDiscrepancyError>().is_some() {
+                                return Err(err);
+                            }
+                            tracing::warn!(
+                                error = %format!("{err:#}"),
+                                "in-flight ingestion pass failed transiently during shutdown drain",
+                            );
+                        }
                         Err(_) => tracing::warn!(
                             max_drain_secs = max_drain.as_secs(),
                             "in-flight ingestion pass did not finish within the drain window; \
@@ -234,11 +273,11 @@ impl<S: EventSource> Backfiller<S> {
                     }
                     return Ok(());
                 }
-            }
+            };
 
             tokio::select! {
                 biased;
-                () = tokio::time::sleep(poll_interval) => {}
+                () = tokio::time::sleep(delay) => {}
                 _ = &mut shutdown => {
                     tracing::info!("shutdown requested between ingestion passes");
                     return Ok(());
@@ -792,25 +831,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_pass_propagates_the_error_instead_of_looping_forever() {
+    async fn a_transient_rpc_failure_retries_and_catches_up_without_exiting() {
         let source = FixtureSource::new(history(), 320);
         source.fail_once_at(100);
         let backfiller = backfiller(source, 100).await;
+        let progress = backfiller.progress();
 
-        let err = backfiller
-            .run_until_shutdown(
-                100,
-                Duration::from_secs(3600),
-                Duration::from_secs(5),
-                never_shutdown(),
-            )
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let handle = tokio::spawn(async move {
+            backfiller
+                .run_until_shutdown(
+                    100,
+                    Duration::from_millis(10),
+                    Duration::from_secs(5),
+                    Box::pin(async move {
+                        let _ = rx.await;
+                    }),
+                )
+                .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while progress.snapshot().lag_ledgers() != Some(0) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("backfiller must recover from transient failure and catch up");
+
+        let _ = tx.send(());
+        handle
             .await
-            .expect_err("the simulated RPC failure must surface, not be swallowed");
-        assert!(
-            err.chain()
-                .any(|cause| cause.to_string().contains("simulated RPC failure")),
-            "error chain should mention the simulated failure, got: {err:?}"
-        );
+            .expect("join")
+            .expect("transient error must not abort run_until_shutdown");
     }
     #[tokio::test]
     async fn progress_reports_zero_lag_once_a_pass_reaches_the_tip() {
@@ -828,5 +881,67 @@ mod tests {
         assert_eq!(snapshot.latest_known_ledger, Some(320));
         assert_eq!(snapshot.lag_ledgers(), Some(0));
         assert_eq!(snapshot.cycles, 1);
+    }
+
+    struct TruncatedPageSource {
+        tip: u32,
+        events: Vec<RawEvent>,
+    }
+
+    impl EventSource for TruncatedPageSource {
+        async fn get_events(
+            &self,
+            _contract_id: &str,
+            start_ledger: u32,
+            limit: u32,
+        ) -> Result<crate::rpc::EventPage> {
+            let matching: Vec<RawEvent> = self
+                .events
+                .iter()
+                .filter(|e| e.ledger >= start_ledger && e.ledger <= self.tip)
+                .take(limit as usize)
+                .cloned()
+                .collect();
+            Ok(crate::rpc::EventPage {
+                events: matching,
+                // Simulate RPC reporting tip N+100 even though page is truncated at ledger N.
+                latest_ledger_scanned: self.tip,
+            })
+        }
+
+        async fn latest_ledger(&self) -> Result<u32> {
+            Ok(self.tip)
+        }
+    }
+
+    #[tokio::test]
+    async fn truncated_page_does_not_skip_checkpoint_to_reported_tip() {
+        let ev1 = RawEvent {
+            ledger: 100,
+            ledger_close_time: 1_000,
+            tx_hash: "tx1".into(),
+            event_index: 0,
+            topics: vec!["exp".into(), "task".into()],
+            values: vec![crate::rpc::RawValue::U64(1)],
+        };
+        let ev2 = RawEvent {
+            ledger: 150,
+            ledger_close_time: 1_500,
+            tx_hash: "tx2".into(),
+            event_index: 0,
+            topics: vec!["exp".into(), "task".into()],
+            values: vec![crate::rpc::RawValue::U64(2)],
+        };
+        let source = TruncatedPageSource {
+            tip: 200,
+            events: vec![ev1, ev2],
+        };
+        // page_size = 1 forces truncation on the first page while RPC reports latest_ledger_scanned = 200.
+        let store = Store::connect("sqlite::memory:").await.expect("store");
+        let backfiller = Backfiller::new(source, Ingestor::new(store), "CCONTRACT", 1);
+        let report = backfiller.run_to_tip(100).await.expect("run_to_tip");
+
+        assert_eq!(report.stored, 2, "must not skip ev2 at ledger 150");
+        assert_eq!(report.last_ledger, 200);
     }
 }

@@ -65,6 +65,11 @@ impl KeeperRegistry {
     pub fn admin(e: Env) -> Option<Address> {
         e.storage().instance().get(&DataKey::Admin)
     }
+
+    /// Returns the address currently proposed as the next admin, if any.
+    pub fn pending_admin(e: Env) -> Option<Address> {
+        e.storage().instance().get(&DataKey::PendingAdmin)
+    }
     pub fn get_fee_bps(e: Env) -> u32 {
         fee_bps(&e)
     }
@@ -77,11 +82,14 @@ impl KeeperRegistry {
     pub fn reward_token_address(e: Env) -> Option<Address> {
         e.storage().instance().get(&DataKey::RewardToken)
     }
-    /// True if the task can be claimed right now: it exists, its deadline has
-    /// not passed, and it is either Pending or a Claimed task whose lock window
-    /// has elapsed. Lets keeper bots pre-filter candidates without simulating a
-    /// full claim_task call.
+    /// True if the task can be claimed right now: the registry is not paused,
+    /// the task exists, its deadline has not passed, and it is either Pending
+    /// or a Claimed task whose lock window has elapsed. Lets keeper bots
+    /// pre-filter candidates without simulating a full claim_task call.
     pub fn is_claimable(e: Env, task_id: u64) -> bool {
+        if require_not_paused(&e).is_err() {
+            return false;
+        }
         match load_task(&e, task_id) {
             Ok(task) => {
                 if e.ledger().timestamp() >= task.deadline {
@@ -170,6 +178,51 @@ impl KeeperRegistry {
         keeper: Address,
     ) -> soroban_sdk::Vec<crate::types::PendingCredit> {
         pending_credits_of(&e, &keeper)
+    }
+    /// Read-only: sum of `net_reward` for all undisputed `PendingCredit`
+    /// entries for `keeper` where `current_ledger >= unlock_ledger`.
+    /// Uses checked addition and does not modify storage or TTL.
+    pub fn matured_pending_rewards(e: Env, keeper: Address) -> Result<i128, KeeperError> {
+        let now = e.ledger().sequence();
+        let credits = pending_credits_of(&e, &keeper);
+        let mut matured = 0i128;
+        for credit in credits.iter() {
+            if !credit.disputed && now >= credit.unlock_ledger {
+                matured = matured
+                    .checked_add(credit.net_reward)
+                    .ok_or(KeeperError::ArithmeticOverflow)?;
+            }
+        }
+        Ok(matured)
+    }
+    /// Read-only: breakdown of a keeper's pending credits as
+    /// `(undisputed_locked, disputed_amount, matured_amount)`.
+    /// Uses checked addition and does not modify storage or TTL.
+    pub fn total_pending_rewards(
+        e: Env,
+        keeper: Address,
+    ) -> Result<(i128, i128, i128), KeeperError> {
+        let now = e.ledger().sequence();
+        let credits = pending_credits_of(&e, &keeper);
+        let mut locked = 0i128;
+        let mut disputed = 0i128;
+        let mut matured = 0i128;
+        for credit in credits.iter() {
+            if credit.disputed {
+                disputed = disputed
+                    .checked_add(credit.net_reward)
+                    .ok_or(KeeperError::ArithmeticOverflow)?;
+            } else if now >= credit.unlock_ledger {
+                matured = matured
+                    .checked_add(credit.net_reward)
+                    .ok_or(KeeperError::ArithmeticOverflow)?;
+            } else {
+                locked = locked
+                    .checked_add(credit.net_reward)
+                    .ok_or(KeeperError::ArithmeticOverflow)?;
+            }
+        }
+        Ok((locked, disputed, matured))
     }
     /// Maximum number of entries `pending_reward` can hold, and the point at
     /// which `execute_task` finalizes matured credits before appending

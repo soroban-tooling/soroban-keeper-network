@@ -9,6 +9,7 @@ pub struct TaskRegisteredEvent {
     pub owner: Address,
     pub reward: i128,
     pub deadline: u64,
+    pub condition: Option<Address>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,15 +106,31 @@ pub fn decode_event(
     );
 
     match (pair.0.as_str(), pair.1.as_str()) {
-        ("reg", "task") => {
-            let (task_id, owner, reward, deadline) = decode(env, value)?;
-            Ok(KeeperEvent::TaskRegistered(TaskRegisteredEvent {
-                task_id,
-                owner,
-                reward,
-                deadline,
-            }))
-        }
+        ("reg", "task") => match value {
+            ScVal::Vec(Some(values)) if values.len() == 5 => {
+                let (task_id, owner, reward, deadline, condition) =
+                    decode::<(u64, Address, i128, u64, Option<Address>)>(env, value)?;
+                Ok(KeeperEvent::TaskRegistered(TaskRegisteredEvent {
+                    task_id,
+                    owner,
+                    reward,
+                    deadline,
+                    condition,
+                }))
+            }
+            ScVal::Vec(Some(values)) if values.len() == 4 => {
+                let (task_id, owner, reward, deadline): (u64, Address, i128, u64) =
+                    decode(env, value)?;
+                Ok(KeeperEvent::TaskRegistered(TaskRegisteredEvent {
+                    task_id,
+                    owner,
+                    reward,
+                    deadline,
+                    condition: None,
+                }))
+            }
+            _ => Err(EventDecodeError::MalformedPayload),
+        },
         ("claim", "task") => {
             let (task_id, keeper, ledger_sequence) = decode(env, value)?;
             Ok(KeeperEvent::TaskClaimed(TaskClaimedEvent {

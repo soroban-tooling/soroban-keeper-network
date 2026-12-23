@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use tokio_postgres::Client;
 
-use crate::event::{Event, EventPayload};
+use crate::events::{EventPayload, IndexedEvent};
 use crate::numeric::{i128_from_sql, i128_to_sql};
 use crate::IndexerError;
 
@@ -19,8 +19,10 @@ use crate::IndexerError;
 ///
 /// Events this module does not own are ignored, so a caller can hand it the
 /// whole stream without pre-filtering.
-pub async fn ingest_event(client: &Client, event: &Event) -> Result<(), IndexerError> {
-    let c = &event.cursor;
+pub async fn ingest_event(client: &Client, event: &IndexedEvent) -> Result<(), IndexerError> {
+    let ledger = event.ledger as i64;
+    let tx_index = 0i64;
+    let event_index = event.event_index as i64;
     match &event.payload {
         EventPayload::ProposalCreated {
             proposal_id,
@@ -35,9 +37,9 @@ pub async fn ingest_event(client: &Client, event: &Event) -> Result<(), IndexerE
                      VALUES ($1, $2, $3, $4, $5, $6, $7)
                      ON CONFLICT (ledger, tx_index, event_index) DO NOTHING",
                     &[
-                        &(c.ledger as i64),
-                        &(c.tx_index as i64),
-                        &(c.event_index as i64),
+                        &ledger,
+                        &tx_index,
+                        &event_index,
                         &(*proposal_id as i64),
                         proposer,
                         &(*eta as i64),
@@ -53,7 +55,7 @@ pub async fn ingest_event(client: &Client, event: &Event) -> Result<(), IndexerE
             support,
             voting_power,
         } => {
-            let vp_str = i128_to_sql(voting_power.unwrap_or(0));
+            let vp_str = i128_to_sql(voting_power.map(|v| v.0).unwrap_or(0));
             client
                 .execute(
                     "INSERT INTO governance_votes
@@ -61,9 +63,9 @@ pub async fn ingest_event(client: &Client, event: &Event) -> Result<(), IndexerE
                      VALUES ($1, $2, $3, $4, $5, $6, $7::text::numeric)
                      ON CONFLICT (ledger, tx_index, event_index) DO NOTHING",
                     &[
-                        &(c.ledger as i64),
-                        &(c.tx_index as i64),
-                        &(c.event_index as i64),
+                        &ledger,
+                        &tx_index,
+                        &event_index,
                         &(*proposal_id as i64),
                         voter,
                         &(*support as i32),
@@ -80,12 +82,7 @@ pub async fn ingest_event(client: &Client, event: &Event) -> Result<(), IndexerE
                        (ledger, tx_index, event_index, proposal_id, status)
                      VALUES ($1, $2, $3, $4, 'executed')
                      ON CONFLICT (ledger, tx_index, event_index) DO NOTHING",
-                    &[
-                        &(c.ledger as i64),
-                        &(c.tx_index as i64),
-                        &(c.event_index as i64),
-                        &(*proposal_id as i64),
-                    ],
+                    &[&ledger, &tx_index, &event_index, &(*proposal_id as i64)],
                 )
                 .await?;
         }
@@ -97,12 +94,7 @@ pub async fn ingest_event(client: &Client, event: &Event) -> Result<(), IndexerE
                        (ledger, tx_index, event_index, proposal_id, status)
                      VALUES ($1, $2, $3, $4, 'failed')
                      ON CONFLICT (ledger, tx_index, event_index) DO NOTHING",
-                    &[
-                        &(c.ledger as i64),
-                        &(c.tx_index as i64),
-                        &(c.event_index as i64),
-                        &(*proposal_id as i64),
-                    ],
+                    &[&ledger, &tx_index, &event_index, &(*proposal_id as i64)],
                 )
                 .await?;
         }
@@ -114,12 +106,7 @@ pub async fn ingest_event(client: &Client, event: &Event) -> Result<(), IndexerE
                        (ledger, tx_index, event_index, proposal_id, status)
                      VALUES ($1, $2, $3, $4, 'cancelled')
                      ON CONFLICT (ledger, tx_index, event_index) DO NOTHING",
-                    &[
-                        &(c.ledger as i64),
-                        &(c.tx_index as i64),
-                        &(c.event_index as i64),
-                        &(*proposal_id as i64),
-                    ],
+                    &[&ledger, &tx_index, &event_index, &(*proposal_id as i64)],
                 )
                 .await?;
         }

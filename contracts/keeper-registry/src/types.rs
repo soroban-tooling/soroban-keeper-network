@@ -66,6 +66,10 @@ pub enum DataKey {
     /// Minimum stored reputation score, in basis points, a keeper needs to
     /// claim a task. Default 0, which disables the check.
     ReputationFloor,
+    /// Address proposed as the next admin by a two-step transfer, awaiting
+    /// acceptance via `accept_admin`. Appended last so existing variant
+    /// discriminants keep their XDR encodings.
+    PendingAdmin,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -146,11 +150,11 @@ pub struct Task {
     /// are permissionless, like keepers (design doc §5).
     pub verifier: Option<Address>,
     /// Optional on-chain condition predicate attached at registration
-    /// (`docs/TASK_CONDITIONS_DESIGN.md`). `None` means the task has no
-    /// condition check — execution proceeds based on status and lock window
-    /// alone (the unchanged path). `Some(addr)` means both `claim_task` and
-    /// `execute_task` check the condition before proceeding, rejecting with
-    /// `KeeperError::ConditionFailed` if it returns `false` or panics.
+    /// (`docs/TASK_CONDITIONS_DESIGN.md`). `None` preserves the original claim
+    /// path. `Some(addr)` is evaluated only in `claim_task` (before any claim
+    /// state is written) via `ITaskCondition::is_met(task_id)`; a `false`
+    /// return, error, or panic rejects the claim with
+    /// `KeeperError::ConditionNotMet` and leaves the task `Pending`.
     /// Any address is permitted — conditions are permissionless, like keepers
     /// (design doc §5).
     ///
@@ -168,9 +172,6 @@ pub struct Task {
     /// the `verifier` field (issue 0072) established. If future Soroban SDK
     /// versions change this behavior, a follow-up migration issue will be filed
     /// with the new findings.
-    /// Optional on-chain predicate evaluated before a claim is written.
-    /// `None` preserves the original claim path. A configured condition must
-    /// implement `ITaskCondition`; false or failed calls reject the claim.
     pub condition: Option<Address>,
 }
 
@@ -227,6 +228,13 @@ pub struct SlashHistory {
 pub struct SlashRecord {
     pub keeper: Address,
     pub amount: i128,
+    /// Portion of `amount` seized from a pending `UnbondRequest` (0 when
+    /// `KeeperStake` alone covered the slash).
+    pub from_unbond: i128,
+    /// Original `unlock_ledger` of the pending `UnbondRequest` when
+    /// `from_unbond > 0`, so an overturned appeal restores unbonding funds
+    /// without resetting `UNBOND_DELAY_LEDGERS`.
+    pub unbond_unlock_ledger: Option<u32>,
     pub reason: Symbol,
     /// Ledger sequence the slash occurred at — the appeal window is
     /// `DISPUTE_WINDOW_LEDGERS` from this value.

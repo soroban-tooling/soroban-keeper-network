@@ -1,7 +1,7 @@
 #![no_std]
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Env, Symbol,
+    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Env,
 };
 
 #[contracterror]
@@ -36,12 +36,16 @@ impl TtlExtensionContract {
         admin.require_auth();
 
         env.storage().instance().set(&DataKey::Admin, &admin);
-        env.storage().persistent().set(&DataKey::Record, &initial_value);
+        env.storage()
+            .persistent()
+            .set(&DataKey::Record, &initial_value);
         env.storage().instance().set(&DataKey::ExtendedCount, &0u32);
 
         // Initial TTL extension for safety (e.g. 1000 ledgers threshold, bump to 10000 ledgers)
         env.storage().instance().extend_ttl(1000, 10000);
-        env.storage().persistent().extend_ttl(&DataKey::Record, 1000, 10000);
+        env.storage()
+            .persistent()
+            .extend_ttl(&DataKey::Record, 1000, 10000);
 
         Ok(())
     }
@@ -75,12 +79,12 @@ impl TtlExtensionContract {
             .get(&DataKey::ExtendedCount)
             .unwrap_or(0);
         count = count.saturating_add(1);
-        env.storage().instance().set(&DataKey::ExtendedCount, &count);
+        env.storage()
+            .instance()
+            .set(&DataKey::ExtendedCount, &count);
 
-        env.events().publish(
-            (symbol_short!("ttl_ext"),),
-            (threshold, extend_to, count),
-        );
+        env.events()
+            .publish((symbol_short!("ttl_ext"),), (threshold, extend_to, count));
 
         Ok(count)
     }

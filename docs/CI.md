@@ -15,7 +15,7 @@ without blocking your PR.
 | `bot-v2` | Required | The production keeper bot v2 (`examples/keeper-bot-v2`) must build, lint, and pass its test suite against an ephemeral Postgres service container. See [The keeper-bot-v2 job](#ephemeral-database-for-keeper-bot-v2). |
 | `indexer` | Required | The indexer service (`indexer/`) must format, build, and pass its test suite, including the database-backed tests. See [The indexer job](#the-indexer-job). |
 | `rust-sdk` | Required | The Rust SDK crate (`rust-sdk/`) must compile and pass all unit and integration tests. |
-| `examples` | Advisory (`continue-on-error: true`) | Checks every Node example under `examples/` declares a `test` script (`scripts/check-example-tests.js`), then installs, tests and lints `examples/batch-register`. See [The examples job](#the-examples-job). |
+| `examples` | Advisory (`continue-on-error: true`) | Checks every example declares a test command (`scripts/check-example-tests.js`), then runs every Node example's tests and lint, every Rust example crate's tests, and a wasm32 release build of each example contract (`scripts/test-examples.sh`). See [The examples job](#the-examples-job). |
 | `rust-sdk-quickstart` | Advisory (`continue-on-error: true`) | On pushes to `main`, deploys the registry to a local Stellar Quickstart network and runs the opt-in Rust SDK lifecycle test. |
 | `indexer-client` | Required | The indexer's TypeScript client (`packages/indexer-client`) must typecheck, build, test and lint, and its generated types must match `indexer/openapi.yaml`. |
 | `dashboard` | Required | The operator dashboard (`apps/dashboard`) must typecheck, build, lint, pass unit tests, and pass automated axe accessibility audits. Path-guarded to PRs touching `apps/dashboard/`, `packages/sdk-ts/`, or `packages/indexer-client/`. |
@@ -283,29 +283,48 @@ evaluation raises.
 
 ## The examples job
 
-Examples rot when nothing builds them. The advisory `examples` job keeps them honest:
+Examples rot when nothing builds them. The advisory `examples` job keeps them honest. Every example has a test command the job runs:
 
 | Example | Test command | Run by |
 |---------|--------------|--------|
 | `examples/keeper-bot` | `npm test` | `bot` job |
 | `examples/keeper-bot-v2` | `npm test` | `bot-v2` job |
-| `examples/batch-register` | `npm test` (dry-runs every sample task list, including `recipes/`) | `examples` job |
-| `rust-sdk/examples/*` | none yet | not covered (see below) |
+| `examples/batch-register` | `npm test` (dry-runs every sample task list, including `recipes/`) and `npm run lint` | `examples` job |
+| `examples/auction-settlement`, `condition-template`, `dca`, `governance-execution`, `limit-order`, `liquidation-keeper-ts`, `local-quickstart`, `nextjs-starter`, `owner-script`, `recurring-payment`, `ttl-extension`, `vesting-release`, `verifiers/hash-preimage` | `npm test` (`node --test`) | `examples` job |
+| Example contracts under `examples/*/contracts` (10 crates) | `cargo test --locked -p <crate>` and `cargo build --release --target wasm32-unknown-unknown -p <crate>` | `examples` job |
+| `rust-sdk/examples/calling-contract`, `rust-sdk/examples/liquidation-keeper` | `cargo test --locked -p <crate>` (host build only: they link the registry's native code, so there is no wasm build) | `examples` job |
 
-`scripts/check-example-tests.js` fails the job if a new directory is added under
-`examples/` without a `test` script in its `package.json`, so new examples must
-ship a test command CI can run.
+The job runs three things, all through `scripts/test-examples.sh` so CI and
+`make examples-test` cannot drift apart:
+
+1. `scripts/check-example-tests.js` fails if a directory is added under
+   `examples/` without a `test` script in its `package.json`, or if a Rust
+   example crate is not a member of the root Cargo workspace (which is what
+   lets CI run it with `--locked`).
+2. `scripts/test-examples.sh node` runs `npm test` (and `npm run lint` where
+   defined) in every Node example, skipping `keeper-bot` and `keeper-bot-v2`,
+   which already have required jobs. Every example is attempted even if an
+   earlier one fails, and the failures are listed at the end.
+3. `scripts/test-examples.sh rust` discovers the example crates from
+   `cargo metadata` and runs their tests, then builds each example contract
+   for `wasm32-unknown-unknown`. A new example crate needs no edit to the
+   script, only a line in the root `Cargo.toml` workspace members.
+
+The Node example tests are `.ts` files run directly by `node --test`, so the
+job uses Node 24 (built-in type stripping, Node 22.18+). Use the same locally.
 
 The job is **path-guarded**: on pull requests it does the work only when the
 diff touches `examples/`, `packages/sdk-ts/`, `rust-sdk/`,
-`scripts/check-example-tests.js`, or `.github/workflows/ci.yml`; otherwise it
-reports success without running. It always runs on pushes.
+`contracts/keeper-registry/` (the registry the Rust examples build against),
+the root `Cargo.toml` / `Cargo.lock`, `scripts/check-example-tests.js`,
+`scripts/test-examples.sh`, or `.github/workflows/ci.yml`; otherwise it reports
+success without running. It always runs on pushes.
 
-Reproduce locally with `make examples-test`.
+Reproduce locally with `make examples-test` (needs Node 24+, a Rust toolchain
+with the `wasm32-unknown-unknown` target, and `python3`), or run one half with
+`bash scripts/test-examples.sh node` / `bash scripts/test-examples.sh rust`.
 
-**Not covered yet:** the Rust examples under `rust-sdk/examples/`
-(`calling-contract`, `liquidation-keeper`) are not members of the root Cargo
-workspace, so there is no `cargo test` command for them in CI today. Adding
-them needs them to join the workspace (and `Cargo.lock`), which is separate
-work from this job. The job also starts advisory like `cli`; promoting it to
+Because the example crates are workspace members, the required `format` and
+`test` jobs (`cargo fmt --all --check`, `cargo test --workspace`) also cover
+them. The `examples` job itself starts advisory like `cli`; promoting it to
 `ci-required` is a maintainer decision.

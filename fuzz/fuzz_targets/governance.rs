@@ -58,9 +58,16 @@ fuzz_target!(|input: GovernanceFuzzInput| {
     }
 
     // 2. Quorum threshold arithmetic
-    // Formula from GovernanceContract::quorum_threshold:
-    // (total_supply * bps as i128) / 10_000
+    // GovernanceContract::quorum_threshold uses checked_mul and returns
+    // ArithmeticOverflow when total_supply * bps would overflow i128
+    // (e.g. supply near i128::MAX at any bps > 1); it never traps.
     if input.total_supply >= 0 && input.quorum_bps <= 10_000 {
+        if input.quorum_bps > 1 && input.total_supply > i128::MAX / input.quorum_bps as i128 {
+            assert!(input
+                .total_supply
+                .checked_mul(input.quorum_bps as i128)
+                .is_none());
+        }
         if let Some(prod) = input.total_supply.checked_mul(input.quorum_bps as i128) {
             let quorum = prod / 10_000;
             assert!(quorum >= 0);

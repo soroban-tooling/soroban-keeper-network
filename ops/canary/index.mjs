@@ -5,7 +5,7 @@
 
 import { Keypair } from "@stellar/stellar-sdk";
 import { keypairSigner } from "@soroban-keeper-network/sdk";
-import { buildRegistryClient, buildRpcServer } from "../src/rpc.mjs";
+import { buildRegistryClient, buildRpcServer, resolveNetwork } from "../src/rpc.mjs";
 import { createCanary } from "../src/canary.mjs";
 import { startMonitorServer } from "../src/contract-monitor.mjs";
 
@@ -16,14 +16,22 @@ if (!secret || !contractId) {
   process.exit(1);
 }
 
+let network;
+try {
+  network = resolveNetwork(process.env.NETWORK);
+} catch (error) {
+  console.error(`[canary] ${error.message}`);
+  process.exit(1);
+}
+
 const keypair = Keypair.fromSecret(secret);
 const rpcServer = buildRpcServer({
-  network: process.env.NETWORK,
+  network,
   rpcUrl: process.env.RPC_URL,
 });
 const client = buildRegistryClient({
   contractId,
-  network: process.env.NETWORK,
+  network,
   rpcUrl: process.env.RPC_URL,
   server: rpcServer,
   signer: keypairSigner(keypair),

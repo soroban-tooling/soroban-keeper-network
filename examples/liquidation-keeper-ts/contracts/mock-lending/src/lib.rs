@@ -99,11 +99,7 @@ impl MockLendingContract {
     }
 
     pub fn is_liquidatable(env: Env, borrower: Address) -> bool {
-        let pos: Position = match env
-            .storage()
-            .persistent()
-            .get(&DataKey::Position(borrower))
-        {
+        let pos: Position = match env.storage().persistent().get(&DataKey::Position(borrower)) {
             Some(p) => p,
             None => return false,
         };
@@ -118,7 +114,11 @@ impl MockLendingContract {
         collateral_val < required_val
     }
 
-    pub fn liquidate(env: Env, liquidator: Address, borrower: Address) -> Result<i128, LendingError> {
+    pub fn liquidate(
+        env: Env,
+        liquidator: Address,
+        borrower: Address,
+    ) -> Result<i128, LendingError> {
         liquidator.require_auth();
 
         let mut pos: Position = env

@@ -18,7 +18,7 @@ fn test_correct_proof_accepted() {
 
     let task_id = 42u64;
     let preimage = Bytes::from_slice(&env, b"secret_keeper_work_result_12345");
-    let expected_hash = env.crypto().sha256(&preimage);
+    let expected_hash = env.crypto().sha256(&preimage).to_bytes();
 
     // Owner sets the expected hash for this task
     client.set_expected_hash(&task_id, &expected_hash);
@@ -43,7 +43,7 @@ fn test_wrong_proof_rejected() {
     let task_id = 42u64;
     let preimage = Bytes::from_slice(&env, b"secret_keeper_work_result_12345");
     let wrong_preimage = Bytes::from_slice(&env, b"wrong_preimage_submitted_by_attacker");
-    let expected_hash = env.crypto().sha256(&preimage);
+    let expected_hash = env.crypto().sha256(&preimage).to_bytes();
 
     client.set_expected_hash(&task_id, &expected_hash);
 
@@ -66,7 +66,7 @@ fn test_empty_proof_rejected() {
 
     let task_id = 42u64;
     let preimage = Bytes::from_slice(&env, b"some_data");
-    let expected_hash = env.crypto().sha256(&preimage);
+    let expected_hash = env.crypto().sha256(&preimage).to_bytes();
 
     client.set_expected_hash(&task_id, &expected_hash);
 

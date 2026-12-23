@@ -28,5 +28,6 @@ treasury = { version = "0.1.0", path = "../contracts/treasury", package = "keepe
 governance = { version = "0.1.0", path = "../contracts/governance", package = "keeper-governance" }
 
 [dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 governance-token = { path = "../contracts/governance-token" }
