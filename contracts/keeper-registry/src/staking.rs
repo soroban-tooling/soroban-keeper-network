@@ -93,12 +93,16 @@ impl KeeperRegistry {
         let remaining = current_stake
             .checked_sub(amount)
             .ok_or(KeeperError::ArithmeticOverflow)?;
-        e.storage().persistent().set(&stake_key, &remaining);
-        e.storage().persistent().extend_ttl(
-            &stake_key,
-            KEEPER_BALANCE_BUMP_THRESHOLD,
-            KEEPER_BALANCE_BUMP_LEDGERS,
-        );
+        if remaining == 0 {
+            e.storage().persistent().remove(&stake_key);
+        } else {
+            e.storage().persistent().set(&stake_key, &remaining);
+            e.storage().persistent().extend_ttl(
+                &stake_key,
+                KEEPER_BALANCE_BUMP_THRESHOLD,
+                KEEPER_BALANCE_BUMP_LEDGERS,
+            );
+        }
 
         let unlock_ledger = e.ledger().sequence().saturating_add(UNBOND_DELAY_LEDGERS);
         let request = UnbondRequest {
@@ -211,12 +215,16 @@ impl KeeperRegistry {
         let remaining_stake = current_stake
             .checked_sub(from_stake)
             .ok_or(KeeperError::ArithmeticOverflow)?;
-        e.storage().persistent().set(&stake_key, &remaining_stake);
-        e.storage().persistent().extend_ttl(
-            &stake_key,
-            KEEPER_BALANCE_BUMP_THRESHOLD,
-            KEEPER_BALANCE_BUMP_LEDGERS,
-        );
+        if remaining_stake == 0 {
+            e.storage().persistent().remove(&stake_key);
+        } else {
+            e.storage().persistent().set(&stake_key, &remaining_stake);
+            e.storage().persistent().extend_ttl(
+                &stake_key,
+                KEEPER_BALANCE_BUMP_THRESHOLD,
+                KEEPER_BALANCE_BUMP_LEDGERS,
+            );
+        }
 
         // ...then whatever remainder is still needed from the pending
         // unbond, if any (from_unbond is 0, and this block a no-op, in the
