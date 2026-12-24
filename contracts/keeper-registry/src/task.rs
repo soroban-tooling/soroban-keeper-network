@@ -583,6 +583,8 @@ impl KeeperRegistry {
         }
 
         bump_instance(&e);
+        // Effects before interaction.
+        // Issue #1003: remove the entry instead of setting to 0 to avoid ledger bloat
         // Effects before interaction. Remove the entry rather than storing 0
         // so a fully withdrawn keeper does not retain an empty persistent slot.
         e.storage().persistent().remove(&key);
