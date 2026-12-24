@@ -5,13 +5,13 @@
 //! This ensures off-chain indexers and observer bots can subscribe to and reconstruct
 //! full proposal lifecycles purely from the event stream.
 
-use soroban_sdk::{symbol_short, Address, Env, Symbol};
+use soroban_sdk::{symbol_short, Address, BytesN, Env, Symbol};
 
 /// Emitted when a new proposal is submitted.
-pub fn emit_proposal_created(e: &Env, proposal_id: u64, proposer: &Address, eta: u64) {
+pub fn emit_proposal_created(e: &Env, proposal_id: u64, proposer: &Address, voting_end: u64) {
     e.events().publish(
         (symbol_short!("proposed"), symbol_short!("gov")),
-        (proposal_id, proposer.clone(), eta),
+        (proposal_id, proposer.clone(), voting_end),
     );
 }
 
@@ -77,6 +77,14 @@ pub fn emit_proposal_executed(e: &Env, proposal_id: u64) {
     );
 }
 
+/// Emitted when the governance contract is successfully upgraded via proposal.
+pub fn emit_governance_upgraded(e: &Env, proposal_id: u64, new_wasm_hash: &BytesN<32>) {
+    e.events().publish(
+        (symbol_short!("upgrade"), symbol_short!("gov")),
+        (proposal_id, new_wasm_hash.clone()),
+    );
+}
+
 /// Emitted when cross-contract execution against the registry fails, leaving the proposal in a recoverable state.
 pub fn emit_proposal_exec_failed(e: &Env, proposal_id: u64, error_code: u32) {
     e.events().publish(
@@ -101,11 +109,19 @@ pub fn emit_admin_migrated(
     registry: &Address,
 ) {
     e.events().publish(
+        (symbol_short!("migrated"), symbol_short!("gov")),
         (
-            Symbol::new(e, "admin_migrated"),
             current_admin.clone(),
             governance_addr.clone(),
+            registry.clone(),
         ),
-        registry.clone(),
+    );
+}
+
+/// Emitted when the appeal reserve is funded with reward tokens.
+pub fn emit_appeal_reserve_funded(e: &Env, funder: &Address, amount: i128) {
+    e.events().publish(
+        (symbol_short!("funded"), symbol_short!("gov")),
+        (funder.clone(), amount),
     );
 }

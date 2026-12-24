@@ -7,8 +7,8 @@ use soroban_sdk::{testutils::Address as _, token, Address, Bytes, Env, Vec};
 
 use super::common::*;
 use crate::{
-    split_reward, BatchTaskParams, KeeperError, TaskStatus, TaskType, MAX_BATCH_SIZE,
-    MAX_CALLDATA_LEN, MAX_LOCK_LEDGERS, MIN_LOCK_LEDGERS, MIN_TTL_LEDGERS,
+    split_reward, BatchTaskParams, KeeperError, TaskStatus, TaskType, MAX_BATCH_CALLDATA_BYTES,
+    MAX_BATCH_SIZE, MAX_CALLDATA_LEN, MAX_LOCK_LEDGERS, MIN_LOCK_LEDGERS, MIN_TTL_LEDGERS,
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -41,6 +41,23 @@ fn batch_of(env: &Env, n: u32, reward: i128) -> Vec<BatchTaskParams> {
         v.push_back(batch_entry(env, reward));
     }
     v
+}
+
+/// A batch whose entries sum to exactly `total_bytes` of calldata, split into
+/// the largest per-entry chunks the per-task limit allows.
+fn batch_with_total_calldata(env: &Env, total_bytes: u32, reward: i128) -> Vec<BatchTaskParams> {
+    let mut tasks = Vec::new(env);
+    let mut remaining = total_bytes;
+    while remaining > 0 {
+        let chunk = remaining.min(MAX_CALLDATA_LEN);
+        let bytes = std::vec![0u8; chunk as usize];
+        tasks.push_back(BatchTaskParams {
+            calldata: Bytes::from_slice(env, &bytes),
+            ..batch_entry(env, reward)
+        });
+        remaining -= chunk;
+    }
+    tasks
 }
 
 #[test]
@@ -346,4 +363,41 @@ fn test_batch_register_tasks_are_all_owned_by_the_authorizing_owner() {
         s.registry.try_cancel_task(&other, &ids.get(0).unwrap()),
         Err(Ok(KeeperError::NotTaskOwner))
     );
+}
+
+#[test]
+fn test_batch_register_bounds_aggregate_calldata_bytes() {
+    let s = setup();
+    let token = token::Client::new(&s.env, &s.token_id);
+    // Mint enough reward to cover 17 tasks of 1_000_000 each.
+    token::StellarAssetClient::new(&s.env, &s.token_id).mint(&s.admin, &20_000_000i128);
+
+    // 16 entries * 1024 bytes = 16_384 bytes (exactly MAX_BATCH_CALLDATA_BYTES) -> allowed.
+    let mut at_limit = Vec::new(&s.env);
+    let max_payload = Bytes::from_slice(&s.env, &[0xAB; MAX_CALLDATA_LEN as usize]);
+    for _ in 0..16 {
+        at_limit.push_back(BatchTaskParams {
+            calldata: max_payload.clone(),
+            ..batch_entry(&s.env, 1_000_000i128)
+        });
+    }
+    let ids = s
+        .registry
+        .batch_register_tasks(&s.admin, &at_limit, &16_000_000i128);
+    assert_eq!(ids.len(), 16);
+
+    // Adding 1 more byte pushes aggregate to MAX_BATCH_CALLDATA_BYTES + 1 -> rejected atomically.
+    let mut over_limit = at_limit;
+    over_limit.push_back(BatchTaskParams {
+        calldata: Bytes::from_slice(&s.env, &[0xCD; 1]),
+        ..batch_entry(&s.env, 1_000_000i128)
+    });
+    let balance_before = token.balance(&s.registry.address);
+    assert_eq!(
+        s.registry
+            .try_batch_register_tasks(&s.admin, &over_limit, &17_000_000i128),
+        Err(Ok(KeeperError::CalldataTooLarge))
+    );
+    assert_eq!(token.balance(&s.registry.address), balance_before);
+    assert_eq!(s.registry.task_count(), 16);
 }

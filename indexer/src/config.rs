@@ -61,6 +61,11 @@ pub struct Config {
     /// Extra requests a client may burst above `rate_limit_per_second`
     /// before being throttled, refilling at that same per-second rate.
     pub rate_limit_burst: u32,
+    /// Browser origins allowed to call the API cross-origin, from
+    /// `INDEXER_CORS_ORIGINS` (comma-separated, e.g.
+    /// `https://dashboard.example.org`). Empty allows no cross-origin
+    /// requests; wildcards are rejected so exposure is always explicit.
+    pub allowed_origins: Vec<String>,
     /// Maximum seconds a SIGINT/SIGTERM shutdown waits for an in-flight
     /// ingestion pass to finish and checkpoint before exiting anyway.
     pub shutdown_drain_secs: u64,
@@ -233,6 +238,17 @@ impl Config {
             problems.push("INDEXER_RATE_LIMIT_PER_SECOND must be greater than zero".to_string());
         }
 
+        // Off by default: without explicit origins no browser origin is
+        // granted CORS headers, so a dashboard must opt in per deployment.
+        let allowed_origins = match get("INDEXER_CORS_ORIGINS") {
+            Some(value) if !value.trim().is_empty() => parse_cors_origins(&value, &mut problems),
+            Some(_) => {
+                problems.push("INDEXER_CORS_ORIGINS is set but empty".to_string());
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+
         let shutdown_drain_secs = optional_parsed(
             &get,
             "INDEXER_SHUTDOWN_DRAIN_SECS",
@@ -277,6 +293,7 @@ impl Config {
                 cache_ttl_secs,
                 rate_limit_per_second,
                 rate_limit_burst,
+                allowed_origins,
                 shutdown_drain_secs,
                 max_healthy_lag_ledgers,
                 log_format,
@@ -286,6 +303,46 @@ impl Config {
             Err(ConfigError { problems })
         }
     }
+}
+
+/// Parse a comma-separated `INDEXER_CORS_ORIGINS` value into exact origins.
+///
+/// Each entry must be an `http://` or `https://` origin with no path, query,
+/// fragment, credentials, or whitespace. Wildcards are rejected rather than
+/// translated, so allowing every origin always requires an explicit list.
+fn parse_cors_origins(value: &str, problems: &mut Vec<String>) -> Vec<String> {
+    let mut origins = Vec::new();
+    for entry in value.split(',') {
+        let origin = entry.trim();
+        if origin.is_empty() {
+            problems.push(format!(
+                "INDEXER_CORS_ORIGINS has an empty entry in {value:?}"
+            ));
+        } else if origin.contains('*') {
+            problems.push(format!(
+                "INDEXER_CORS_ORIGINS must list explicit origins, got wildcard {origin:?}"
+            ));
+        } else if !is_origin(origin) {
+            problems.push(format!(
+                "INDEXER_CORS_ORIGINS entry must be an http(s) origin without a path, got {origin:?}"
+            ));
+        } else {
+            origins.push(origin.to_string());
+        }
+    }
+    origins
+}
+
+fn is_origin(value: &str) -> bool {
+    let Some(rest) = value
+        .strip_prefix("https://")
+        .or_else(|| value.strip_prefix("http://"))
+    else {
+        return false;
+    };
+    !rest.is_empty()
+        && !rest.contains(['/', '?', '#', '@'])
+        && !rest.chars().any(char::is_whitespace)
 }
 
 fn optional_string(get: &impl Fn(&str) -> Option<String>, key: &str, default: &str) -> String {
@@ -346,6 +403,57 @@ mod tests {
         assert_eq!(config.rate_limit_per_second, DEFAULT_RATE_LIMIT_PER_SECOND);
         assert_eq!(config.rate_limit_burst, DEFAULT_RATE_LIMIT_BURST);
         assert_eq!(config.shutdown_drain_secs, DEFAULT_SHUTDOWN_DRAIN_SECS);
+        assert!(config.allowed_origins.is_empty());
+    }
+
+    #[test]
+    fn parses_comma_separated_cors_origins() {
+        let mut pairs = valid_pairs();
+        pairs.push((
+            "INDEXER_CORS_ORIGINS",
+            " https://dashboard.example.org , http://localhost:3000 ",
+        ));
+        let config = Config::from_source(source(&pairs)).expect("valid cors origins");
+        assert_eq!(
+            config.allowed_origins,
+            vec![
+                "https://dashboard.example.org".to_string(),
+                "http://localhost:3000".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_a_wildcard_cors_origin() {
+        let mut pairs = valid_pairs();
+        pairs.push(("INDEXER_CORS_ORIGINS", "*"));
+        let err = Config::from_source(source(&pairs)).expect_err("wildcard origin");
+        assert_eq!(err.problems.len(), 1);
+        assert!(err.problems[0].contains("wildcard"));
+    }
+
+    #[test]
+    fn rejects_cors_origins_with_a_path_or_non_http_scheme() {
+        let mut pairs = valid_pairs();
+        pairs.push((
+            "INDEXER_CORS_ORIGINS",
+            "https://dashboard.example.org/app,ws://rpc.example.org",
+        ));
+        let err = Config::from_source(source(&pairs)).expect_err("malformed origins");
+        assert_eq!(err.problems.len(), 2);
+        assert!(err
+            .problems
+            .iter()
+            .all(|problem| problem.contains("INDEXER_CORS_ORIGINS")));
+    }
+
+    #[test]
+    fn rejects_a_blank_cors_origins_value() {
+        let mut pairs = valid_pairs();
+        pairs.push(("INDEXER_CORS_ORIGINS", "   "));
+        let err = Config::from_source(source(&pairs)).expect_err("blank cors origins");
+        assert_eq!(err.problems.len(), 1);
+        assert!(err.problems[0].contains("INDEXER_CORS_ORIGINS is set but empty"));
     }
 
     #[test]

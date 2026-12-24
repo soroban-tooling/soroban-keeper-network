@@ -116,3 +116,34 @@ fn test_upgrade_before_init_fails() {
         Err(Ok(TreasuryError::NotInitialized))
     );
 }
+
+#[test]
+fn test_every_mutating_entry_point_before_init_fails_not_initialized() {
+    let env = soroban_sdk::Env::default();
+    env.mock_all_auths();
+    let id = env.register(crate::Treasury, ());
+    let client = crate::TreasuryClient::new(&env, &id);
+    let caller = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let bogus = soroban_sdk::BytesN::from_array(&env, &[0u8; 32]);
+    let expected = Err(Ok(TreasuryError::NotInitialized));
+
+    assert_eq!(
+        client.try_add_recipient(&caller, &recipient, &1u32),
+        expected
+    );
+    assert_eq!(client.try_remove_recipient(&caller, &recipient), expected);
+    assert_eq!(
+        client.try_update_recipient_shares(&caller, &recipient, &1u32),
+        expected
+    );
+    assert_eq!(client.try_pause(&caller), expected);
+    assert_eq!(client.try_unpause(&caller), expected);
+    assert_eq!(client.try_transfer_admin(&caller, &recipient), expected);
+    assert_eq!(client.try_upgrade(&caller, &bogus), expected);
+    assert_eq!(client.try_distribute(&caller, &1_000i128), expected);
+    assert_eq!(
+        client.try_withdraw(&recipient),
+        Err(Ok(TreasuryError::NotInitialized))
+    );
+}

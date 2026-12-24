@@ -83,7 +83,7 @@ impl HashPreimageVerifier {
         // Compute sha256 of the proof
         let actual_hash = env.crypto().sha256(&proof);
 
-        actual_hash == expected_hash
+        actual_hash.to_bytes() == expected_hash
     }
 }
 

@@ -104,13 +104,14 @@ pub fn parse_event(raw: &RawEvent) -> Result<Option<EventPayload>> {
             asset: symbol_at(v, 2, event_type)?,
             threshold: i128_at(v, 3, event_type)?.into(),
         },
-        // Recognised in the type system for the API's sake, but not parseable
-        // from the wire yet: the contract's only reputation event today is
-        // `reputation_floor_updated` (a different shape), and `RawValue` has
-        // no string variant to carry `action`. Until the contract emits the
-        // `(update, reputation)` event this maps to, treat it like any other
-        // event we do not understand - skip it, never halt ingestion.
-        EventType::ReputationUpdated => return Ok(None),
+        // Recognised in the type system for the API/alert layer, but not yet
+        // parsed from raw registry RPC values here.
+        EventType::ReputationUpdated
+        | EventType::ProposalCreated
+        | EventType::VoteCast
+        | EventType::ProposalExecuted
+        | EventType::ProposalExecutionFailed
+        | EventType::ProposalCancelled => return Ok(None),
     };
 
     Ok(Some(payload))
@@ -197,6 +198,14 @@ fn symbol_at(values: &[RawValue], index: usize, event: EventType) -> Result<Stri
     match at(values, index, event)? {
         RawValue::Symbol(v) => Ok(v.clone()),
         other => Err(type_error(event, index, "symbol", other)),
+    }
+}
+
+#[allow(dead_code)]
+fn string_at(values: &[RawValue], index: usize, event: EventType) -> Result<String> {
+    match at(values, index, event)? {
+        RawValue::String(v) => Ok(v.clone()),
+        other => Err(type_error(event, index, "string", other)),
     }
 }
 
@@ -431,5 +440,59 @@ mod tests {
         let mut event = raw(["reg", "task"], vec![]);
         event.topics = vec!["reg".into()];
         assert!(parse_event(&event).expect("no error").is_none());
+    }
+
+    #[test]
+    fn slashing_and_appeal_events_round_trip() {
+        let slashed = parse_event(&raw(
+            ["slash", "stake"],
+            vec![
+                RawValue::U64(3),
+                RawValue::Address("GKEEPER".into()),
+                RawValue::I128(50_000),
+                RawValue::Symbol("late".into()),
+            ],
+        ))
+        .expect("parses")
+        .expect("recognised");
+        assert_eq!(slashed.keeper(), Some("GKEEPER"));
+        assert_eq!(
+            slashed,
+            EventPayload::Slashed {
+                slash_id: 3,
+                keeper: "GKEEPER".into(),
+                amount: I128(50_000),
+                reason: "late".into(),
+            }
+        );
+
+        let appeal = parse_event(&raw(
+            ["appeal", "stake"],
+            vec![RawValue::U64(3), RawValue::Address("GKEEPER".into())],
+        ))
+        .expect("parses")
+        .expect("recognised");
+        assert_eq!(appeal.keeper(), Some("GKEEPER"));
+        assert_eq!(
+            appeal,
+            EventPayload::SlashAppealRaised {
+                slash_id: 3,
+                keeper: "GKEEPER".into(),
+            }
+        );
+
+        let resolved = parse_event(&raw(
+            ["resolve", "stake"],
+            vec![RawValue::U64(3), RawValue::Bool(true)],
+        ))
+        .expect("parses")
+        .expect("recognised");
+        assert_eq!(
+            resolved,
+            EventPayload::SlashAppealResolved {
+                slash_id: 3,
+                upheld: true,
+            }
+        );
     }
 }

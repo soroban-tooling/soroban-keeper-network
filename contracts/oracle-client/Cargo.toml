@@ -16,8 +16,9 @@ autoexamples = false
 [lib]
 # rlib so other contracts can `use keeper_oracle_client::*` as a normal library dependency
 name = "oracle_client"
-# rlib so other contracts can `use oracle_client::*` as a normal library dependency
-crate-type = ["rlib"]
+# cdylib so release builds can produce an optimized WASM; rlib so other
+# contracts can `use oracle_client::*` as a normal library dependency
+crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []

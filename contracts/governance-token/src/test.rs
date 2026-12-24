@@ -246,3 +246,228 @@ fn test_governance_token_version() {
     assert_eq!(client.version(), 1);
     assert_eq!(VERSION, 1);
 }
+
+#[test]
+fn test_transfer_from_removes_zeroed_allowance() {
+    let Setup {
+        client,
+        env,
+        public_distribution,
+        ..
+    } = setup();
+
+    let from = public_distribution.clone();
+    let spender = Address::generate(&env);
+    let to = Address::generate(&env);
+    let transfer_amount = 1_000_000 * ONE_TOKEN;
+
+    // Approve the full amount
+    let expiration = env.ledger().sequence() + 100;
+    client.approve(&from, &spender, &transfer_amount, &expiration);
+    assert_eq!(client.allowance(&from, &spender), transfer_amount);
+
+    // Transfer the full amount, spending the entire allowance
+    client.transfer_from(&spender, &from, &to, &transfer_amount);
+
+    // Verify the allowance is now 0
+    assert_eq!(client.allowance(&from, &spender), 0);
+
+    // Verify storage key no longer exists
+    let key = DataKey::Allowance(AllowanceDataKey {
+        from: from.clone(),
+        spender: spender.clone(),
+    });
+    let storage_entry = env.as_contract(&env.current_contract_address(), || {
+        env.storage().persistent().get::<DataKey, AllowanceValue>(&key)
+    });
+    assert!(
+        storage_entry.is_none(),
+        "Allowance entry should be removed when amount reaches 0"
+    );
+}
+
+#[test]
+fn test_transfer_from_keeps_partial_allowance() {
+    let Setup {
+        client,
+        env,
+        public_distribution,
+        ..
+    } = setup();
+
+    let from = public_distribution.clone();
+    let spender = Address::generate(&env);
+    let to = Address::generate(&env);
+    let full_amount = 2_000_000 * ONE_TOKEN;
+    let transfer_amount = 1_000_000 * ONE_TOKEN;
+
+    // Approve double the transfer amount
+    let expiration = env.ledger().sequence() + 100;
+    client.approve(&from, &spender, &full_amount, &expiration);
+
+    // Transfer half the allowance
+    client.transfer_from(&spender, &from, &to, &transfer_amount);
+
+    // Verify remaining allowance is preserved
+    assert_eq!(
+        client.allowance(&from, &spender),
+        full_amount - transfer_amount
+    );
+
+    // Verify storage entry still exists with correct value
+    let key = DataKey::Allowance(AllowanceDataKey {
+        from: from.clone(),
+        spender: spender.clone(),
+    });
+    let storage_entry = env.as_contract(&env.current_contract_address(), || {
+        env.storage().persistent().get::<DataKey, AllowanceValue>(&key)
+    });
+    assert!(
+        storage_entry.is_some(),
+        "Allowance entry should still exist when partial allowance remains"
+    );
+    assert_eq!(
+        storage_entry.unwrap().amount,
+        full_amount - transfer_amount
+    );
+}
+
+#[test]
+fn test_transfer_from_full_allowance_then_insufficient() {
+    let Setup {
+        client,
+        env,
+        public_distribution,
+        ..
+    } = setup();
+
+    let from = public_distribution.clone();
+    let spender = Address::generate(&env);
+    let to = Address::generate(&env);
+    let transfer_amount = 1_000_000 * ONE_TOKEN;
+
+    // Approve an amount
+    let expiration = env.ledger().sequence() + 100;
+    client.approve(&from, &spender, &transfer_amount, &expiration);
+
+    // Transfer the full allowance
+    client.transfer_from(&spender, &from, &to, &transfer_amount);
+
+    // Verify allowance is depleted
+    assert_eq!(client.allowance(&from, &spender), 0);
+
+    // Try to transfer again - should fail with InsufficientAllowance
+    let res = client.try_transfer_from(&spender, &from, &to, &1);
+    assert_eq!(res, Err(Ok(TokenError::InsufficientAllowance)));
+}
+
+#[test]
+fn test_burn_from_removes_zeroed_allowance() {
+    let Setup {
+        client,
+        env,
+        public_distribution,
+        ..
+    } = setup();
+
+    let from = public_distribution.clone();
+    let spender = Address::generate(&env);
+    let burn_amount = 1_000_000 * ONE_TOKEN;
+
+    // Approve the amount for burning
+    let expiration = env.ledger().sequence() + 100;
+    client.approve(&from, &spender, &burn_amount, &expiration);
+    assert_eq!(client.allowance(&from, &spender), burn_amount);
+
+    // Burn the full allowance
+    client.burn_from(&spender, &from, &burn_amount);
+
+    // Verify the allowance is now 0
+    assert_eq!(client.allowance(&from, &spender), 0);
+
+    // Verify storage key no longer exists
+    let key = DataKey::Allowance(AllowanceDataKey {
+        from: from.clone(),
+        spender: spender.clone(),
+    });
+    let storage_entry = env.as_contract(&env.current_contract_address(), || {
+        env.storage().persistent().get::<DataKey, AllowanceValue>(&key)
+    });
+    assert!(
+        storage_entry.is_none(),
+        "Allowance entry should be removed when burn consumes entire allowance"
+    );
+}
+
+#[test]
+fn test_burn_from_keeps_partial_allowance() {
+    let Setup {
+        client,
+        env,
+        public_distribution,
+        ..
+    } = setup();
+
+    let from = public_distribution.clone();
+    let spender = Address::generate(&env);
+    let full_amount = 2_000_000 * ONE_TOKEN;
+    let burn_amount = 1_000_000 * ONE_TOKEN;
+
+    // Approve double the burn amount
+    let expiration = env.ledger().sequence() + 100;
+    client.approve(&from, &spender, &full_amount, &expiration);
+
+    // Burn half the allowance
+    client.burn_from(&spender, &from, &burn_amount);
+
+    // Verify remaining allowance is preserved
+    assert_eq!(
+        client.allowance(&from, &spender),
+        full_amount - burn_amount
+    );
+
+    // Verify storage entry still exists with correct value
+    let key = DataKey::Allowance(AllowanceDataKey {
+        from: from.clone(),
+        spender: spender.clone(),
+    });
+    let storage_entry = env.as_contract(&env.current_contract_address(), || {
+        env.storage().persistent().get::<DataKey, AllowanceValue>(&key)
+    });
+    assert!(
+        storage_entry.is_some(),
+        "Allowance entry should still exist when partial allowance remains after burn"
+    );
+    assert_eq!(
+        storage_entry.unwrap().amount,
+        full_amount - burn_amount
+    );
+}
+
+#[test]
+fn test_burn_from_full_allowance_then_insufficient() {
+    let Setup {
+        client,
+        env,
+        public_distribution,
+        ..
+    } = setup();
+
+    let from = public_distribution.clone();
+    let spender = Address::generate(&env);
+    let burn_amount = 1_000_000 * ONE_TOKEN;
+
+    // Approve an amount
+    let expiration = env.ledger().sequence() + 100;
+    client.approve(&from, &spender, &burn_amount, &expiration);
+
+    // Burn the full allowance
+    client.burn_from(&spender, &from, &burn_amount);
+
+    // Verify allowance is depleted
+    assert_eq!(client.allowance(&from, &spender), 0);
+
+    // Try to burn again - should fail with InsufficientAllowance
+    let res = client.try_burn_from(&spender, &from, &1);
+    assert_eq!(res, Err(Ok(TokenError::InsufficientAllowance)));
+}

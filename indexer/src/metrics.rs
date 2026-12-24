@@ -55,6 +55,28 @@ impl Histogram {
     }
 }
 
+/// Bounded reason a WebSocket upgrade request was rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebsocketRejectionReason {
+    /// The caller reached its per-client (API key or IP) concurrent socket cap.
+    ClientLimit,
+    /// The indexer process reached its global concurrent socket cap.
+    GlobalLimit,
+    /// The caller supplied an invalid subscription filter before upgrade.
+    InvalidSubscription,
+}
+
+impl WebsocketRejectionReason {
+    /// Stable Prometheus `reason` label value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ClientLimit => "client_limit",
+            Self::GlobalLimit => "global_limit",
+            Self::InvalidSubscription => "invalid_subscription",
+        }
+    }
+}
+
 /// Shared metric state. Cloneable over `Arc`, so the API middleware, the
 /// ingestion loop and the scrape handler all see the same counters.
 #[derive(Debug, Default)]
@@ -64,6 +86,9 @@ pub struct Metrics {
     durations: Mutex<HashMap<String, Histogram>>,
     rate_limit_rejections: AtomicU64,
     websocket_connections: AtomicI64,
+    websocket_rejections_client_limit: AtomicU64,
+    websocket_rejections_global_limit: AtomicU64,
+    websocket_rejections_invalid_subscription: AtomicU64,
 }
 
 impl Metrics {
@@ -114,6 +139,33 @@ impl Metrics {
         WebsocketGuard {
             metrics: self,
             counted: true,
+        }
+    }
+
+    /// Current number of active WebSocket connections.
+    pub fn active_websocket_connections(&self) -> u64 {
+        self.websocket_connections.load(Ordering::Relaxed).max(0) as u64
+    }
+
+    /// Count a rejected WebSocket upgrade request by bounded reason.
+    pub fn record_websocket_rejection(&self, reason: WebsocketRejectionReason) {
+        self.websocket_rejection_counter(reason)
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Current rejection count for a given WebSocket rejection reason.
+    pub fn websocket_rejections(&self, reason: WebsocketRejectionReason) -> u64 {
+        self.websocket_rejection_counter(reason)
+            .load(Ordering::Relaxed)
+    }
+
+    fn websocket_rejection_counter(&self, reason: WebsocketRejectionReason) -> &AtomicU64 {
+        match reason {
+            WebsocketRejectionReason::ClientLimit => &self.websocket_rejections_client_limit,
+            WebsocketRejectionReason::GlobalLimit => &self.websocket_rejections_global_limit,
+            WebsocketRejectionReason::InvalidSubscription => {
+                &self.websocket_rejections_invalid_subscription
+            }
         }
     }
 
@@ -234,13 +286,34 @@ impl Metrics {
             self.rate_limit_rejections.load(Ordering::Relaxed)
         );
 
-        let connections = self.websocket_connections.load(Ordering::Relaxed).max(0);
+        let connections = self.active_websocket_connections();
         let _ = writeln!(
             out,
             "# HELP soroban_indexer_websocket_connections Currently open WebSocket connections."
         );
         let _ = writeln!(out, "# TYPE soroban_indexer_websocket_connections gauge");
         let _ = writeln!(out, "soroban_indexer_websocket_connections {connections}");
+
+        let _ = writeln!(
+            out,
+            "# HELP soroban_indexer_websocket_rejections_total WebSocket upgrade requests rejected, by reason."
+        );
+        let _ = writeln!(
+            out,
+            "# TYPE soroban_indexer_websocket_rejections_total counter"
+        );
+        for reason in [
+            WebsocketRejectionReason::ClientLimit,
+            WebsocketRejectionReason::GlobalLimit,
+            WebsocketRejectionReason::InvalidSubscription,
+        ] {
+            let _ = writeln!(
+                out,
+                "soroban_indexer_websocket_rejections_total{{reason=\"{}\"}} {}",
+                reason.as_str(),
+                self.websocket_rejections(reason)
+            );
+        }
 
         out
     }
@@ -282,7 +355,7 @@ pub fn status_class(status: u16) -> &'static str {
 /// path segments and all-numeric or all-hex identifiers are replaced so an
 /// arbitrary URL cannot inflate the label set.
 pub fn normalize_route(path: &str) -> String {
-    let mut segments: Vec<String> = path
+    let segments: Vec<String> = path
         .split('/')
         .map(|segment| {
             if (segment.starts_with('{') && segment.ends_with('}')) || segment.is_empty() {
@@ -302,7 +375,7 @@ pub fn normalize_route(path: &str) -> String {
         })
         .collect();
 
-    let mut route = segments.drain(..).collect::<Vec<_>>().join("/");
+    let mut route = segments.join("/");
     if route.len() > 128 {
         route.truncate(128);
     }
@@ -346,6 +419,7 @@ mod tests {
             "soroban_indexer_cache_hit_ratio",
             "soroban_indexer_rate_limit_rejections_total",
             "soroban_indexer_websocket_connections",
+            "soroban_indexer_websocket_rejections_total",
         ] {
             assert!(
                 rendered.contains(&format!("# TYPE {family}")),
@@ -360,6 +434,9 @@ mod tests {
         metrics.record_event("task_claimed");
         metrics.record_request("/v1/tasks/{task_id}", 429, Duration::from_millis(12));
         metrics.record_rate_limit_rejection();
+        metrics.record_websocket_rejection(WebsocketRejectionReason::ClientLimit);
+        metrics.record_websocket_rejection(WebsocketRejectionReason::GlobalLimit);
+        metrics.record_websocket_rejection(WebsocketRejectionReason::InvalidSubscription);
         let guard = metrics.websocket_connected();
 
         let progress = IngestionProgress::new();
@@ -374,6 +451,13 @@ mod tests {
         assert!(rendered.contains("route=\"/v1/tasks/{task_id}\",status=\"4xx\"} 1"));
         assert!(rendered.contains("soroban_indexer_rate_limit_rejections_total 1"));
         assert!(rendered.contains("soroban_indexer_websocket_connections 1"));
+        assert!(rendered
+            .contains("soroban_indexer_websocket_rejections_total{reason=\"client_limit\"} 1"));
+        assert!(rendered
+            .contains("soroban_indexer_websocket_rejections_total{reason=\"global_limit\"} 1"));
+        assert!(rendered.contains(
+            "soroban_indexer_websocket_rejections_total{reason=\"invalid_subscription\"} 1"
+        ));
         assert!(rendered.contains(
             "soroban_indexer_api_request_duration_seconds_count{route=\"/v1/tasks/{task_id}\"} 1"
         ));

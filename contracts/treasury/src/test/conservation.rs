@@ -41,6 +41,8 @@ use proptest::prelude::*;
 #[derive(Clone, Debug)]
 enum Step {
     Distribute(i128),
+    DirectTransfer(i128),
+    DistributeBalance,
     AddOrReweight {
         recipient_idx: usize,
         shares_bps: u32,
@@ -53,6 +55,8 @@ enum Step {
 fn step_strategy() -> impl Strategy<Value = Step> {
     prop_oneof![
         (1_i128..500_000).prop_map(Step::Distribute),
+        (1_i128..500_000).prop_map(Step::DirectTransfer),
+        Just(Step::DistributeBalance),
         (0usize..4, 1u32..10_000).prop_map(|(recipient_idx, shares_bps)| Step::AddOrReweight {
             recipient_idx,
             shares_bps
@@ -77,9 +81,14 @@ fn assert_conserved(s: &TestSetup, known: &[Address]) -> Result<(), TestCaseErro
     }
 
     prop_assert_eq!(
-        token.balance(&s.treasury.address),
+        s.treasury.total_unwithdrawn(),
         balance_sum,
-        "treasury token balance must equal the sum of every recipient's withdrawable balance"
+        "total_unwithdrawn() must equal the sum of every recipient's withdrawable balance"
+    );
+    prop_assert_eq!(
+        token.balance(&s.treasury.address),
+        s.treasury.total_unwithdrawn() + s.treasury.unallocated_balance(),
+        "treasury token balance must equal total_unwithdrawn + unallocated_balance"
     );
     prop_assert_eq!(
         s.treasury.total_distributed(),
@@ -106,6 +115,13 @@ proptest! {
                     // zero-share) is a rejected call, not a conservation
                     // violation — just skip it and keep going.
                     let _ = s.treasury.try_distribute(&s.admin, &amount);
+                }
+                Step::DirectTransfer(amount) => {
+                    let token = token::Client::new(&s.env, &s.token_id);
+                    token.transfer(&s.admin, &s.treasury.address, &amount);
+                }
+                Step::DistributeBalance => {
+                    let _ = s.treasury.try_distribute_balance(&s.admin);
                 }
                 Step::AddOrReweight { recipient_idx, shares_bps } => {
                     let r = &known[recipient_idx];

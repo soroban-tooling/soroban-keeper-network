@@ -5,8 +5,8 @@
 
 #![no_std]
 
-use keeper_registry::types::TaskType;
 use keeper_registry::KeeperError;
+use keeper_registry::TaskType;
 use soroban_keeper_sdk::KeeperRegistryCrossContract;
 use soroban_sdk::{contract, contractimpl, Address, Bytes, Env};
 

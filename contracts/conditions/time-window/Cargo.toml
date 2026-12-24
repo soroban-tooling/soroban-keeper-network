@@ -19,6 +19,7 @@ soroban-sdk = { version = "22.0.1" }
 
 [dev-dependencies]
 soroban-sdk = { version = "22.0.1", features = ["testutils"] }
+keeper-registry = { path = "../../keeper-registry" }
 
 [lints.rust]
 # cargo-fuzz sets cfg(fuzzing) automatically; suppress the check-cfg lint

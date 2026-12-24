@@ -4,7 +4,7 @@
 //! tasks, claims them, simulates off-chain execution, submits proofs, and withdraws rewards.
 
 use soroban_keeper_sdk::{KeeperClient, KeypairSigner, TaskStatus, TaskType};
-use soroban_sdk::{Address, Bytes, Env};
+use soroban_sdk::{testutils::Address as _, Address, Bytes, Env};
 
 fn main() {
     let env = Env::default();
@@ -30,7 +30,8 @@ fn main() {
                 println!("Found pending liquidation task #{}", task_id);
 
                 // 3. Claim task
-                let raw_client = keeper_registry::KeeperRegistryClient::new(&env, &registry_contract);
+                let raw_client =
+                    keeper_registry::KeeperRegistryClient::new(&env, &registry_contract);
                 println!("Claiming task #{}...", task_id);
                 raw_client.claim_task(&keeper_address, &task_id);
 

@@ -6,14 +6,42 @@
 //! 3. The condition correctly handles both threshold directions (above/below)
 //! 4. Integration with a task registered in the Keeper Registry
 
-use crate::{PriceThresholdCondition, ConditionClient, THRESHOLD_ABOVE, THRESHOLD_BELOW};
-use soroban_sdk::testutils::{Address as _, Ledger as _};
-use soroban_sdk::{Address, Bytes, Env, Symbol};
+use crate::{
+    ConditionClient, ConditionError, PriceThresholdCondition, THRESHOLD_ABOVE, THRESHOLD_BELOW,
+};
+use soroban_sdk::{vec, Address, Env, IntoVal, Symbol};
+
+/// Minimal client for the test-only mock oracle contract.
+struct OracleHandle<'a> {
+    env: &'a Env,
+    addr: Address,
+}
+
+impl<'a> OracleHandle<'a> {
+    fn new(env: &'a Env, addr: &Address) -> Self {
+        Self {
+            env,
+            addr: addr.clone(),
+        }
+    }
+
+    fn set_price(&self, price: &i128, decimals: &u32) {
+        self.env.invoke_contract::<()>(
+            &self.addr,
+            &Symbol::new(self.env, "set_price"),
+            vec![
+                self.env,
+                (*price).into_val(self.env),
+                (*decimals).into_val(self.env),
+            ],
+        );
+    }
+}
 
 /// Mock Oracle Contract Implementation
 /// This is a minimal oracle contract that returns a configurable price
 mod mock_oracle {
-    use soroban_sdk::{contract, contractimpl, Env};
+    use soroban_sdk::{contract, contractimpl, Env, Symbol};
 
     #[contract]
     pub struct MockOracle;
@@ -57,12 +85,10 @@ fn test_condition_initialized_correctly() {
     env.mock_all_auths();
 
     // Deploy the condition contract
-    let condition_id = env.register(PriceThresholdCondition, ());
-    let condition_addr = Address::from_contract_id(&env, &condition_id);
+    let condition_addr = env.register(PriceThresholdCondition, ());
 
     // Deploy the mock oracle
-    let oracle_id = env.register(mock_oracle::MockOracle, ());
-    let oracle_addr = Address::from_contract_id(&env, &oracle_id);
+    let oracle_addr = env.register(mock_oracle::MockOracle, ());
 
     // Initialize the condition
     let client = ConditionClient::new(&env, &condition_addr);
@@ -73,7 +99,27 @@ fn test_condition_initialized_correctly() {
     let result = client.check();
     // At default price of 100_000_000, with threshold 100_000_000 and direction ABOVE,
     // the condition should return false (not greater than, equal to)
-    assert!(!result, "Condition should return false when price equals threshold");
+    assert!(
+        !result,
+        "Condition should return false when price equals threshold"
+    );
+}
+
+#[test]
+fn test_uninitialized_check_returns_typed_contract_error() {
+    let env = Env::default();
+    let condition_addr = env.register(PriceThresholdCondition, ());
+    let client = ConditionClient::new(&env, &condition_addr);
+
+    let err = client.try_check().err().unwrap().unwrap();
+    assert_eq!(err, ConditionError::NotInitialized.into());
+}
+
+#[test]
+fn test_error_discriminants_are_stable() {
+    assert_eq!(ConditionError::NotInitialized as u32, 1);
+    assert_eq!(ConditionError::OracleCallFailed as u32, 2);
+    assert_eq!(ConditionError::StalePriceData as u32, 3);
 }
 
 #[test]
@@ -82,14 +128,12 @@ fn test_condition_returns_false_below_threshold() {
     env.mock_all_auths();
 
     // Deploy contracts
-    let condition_id = env.register(PriceThresholdCondition, ());
-    let condition_addr = Address::from_contract_id(&env, &condition_id);
+    let condition_addr = env.register(PriceThresholdCondition, ());
 
-    let oracle_id = env.register(mock_oracle::MockOracle, ());
-    let oracle_addr = Address::from_contract_id(&env, &oracle_id);
+    let oracle_addr = env.register(mock_oracle::MockOracle, ());
 
     // Set oracle price below threshold
-    let oracle_client = mock_oracle::MockOracle::new(&env, &oracle_addr);
+    let oracle_client = OracleHandle::new(&env, &oracle_addr);
     let price = 50_000_000; // 0.5 XLM
     oracle_client.set_price(&price, &7);
 
@@ -100,7 +144,10 @@ fn test_condition_returns_false_below_threshold() {
 
     // Check condition: should be false because price < threshold
     let result = client.check();
-    assert!(!result, "Condition should return false when price is below threshold");
+    assert!(
+        !result,
+        "Condition should return false when price is below threshold"
+    );
 }
 
 #[test]
@@ -109,14 +156,12 @@ fn test_condition_returns_true_above_threshold() {
     env.mock_all_auths();
 
     // Deploy contracts
-    let condition_id = env.register(PriceThresholdCondition, ());
-    let condition_addr = Address::from_contract_id(&env, &condition_id);
+    let condition_addr = env.register(PriceThresholdCondition, ());
 
-    let oracle_id = env.register(mock_oracle::MockOracle, ());
-    let oracle_addr = Address::from_contract_id(&env, &oracle_id);
+    let oracle_addr = env.register(mock_oracle::MockOracle, ());
 
     // Set oracle price above threshold
-    let oracle_client = mock_oracle::MockOracle::new(&env, &oracle_addr);
+    let oracle_client = OracleHandle::new(&env, &oracle_addr);
     let price = 150_000_000; // 1.5 XLM
     oracle_client.set_price(&price, &7);
 
@@ -127,7 +172,10 @@ fn test_condition_returns_true_above_threshold() {
 
     // Check condition: should be true because price > threshold
     let result = client.check();
-    assert!(result, "Condition should return true when price is above threshold");
+    assert!(
+        result,
+        "Condition should return true when price is above threshold"
+    );
 }
 
 #[test]
@@ -136,14 +184,12 @@ fn test_threshold_direction_below() {
     env.mock_all_auths();
 
     // Deploy contracts
-    let condition_id = env.register(PriceThresholdCondition, ());
-    let condition_addr = Address::from_contract_id(&env, &condition_id);
+    let condition_addr = env.register(PriceThresholdCondition, ());
 
-    let oracle_id = env.register(mock_oracle::MockOracle, ());
-    let oracle_addr = Address::from_contract_id(&env, &oracle_id);
+    let oracle_addr = env.register(mock_oracle::MockOracle, ());
 
     // Set oracle price below threshold
-    let oracle_client = mock_oracle::MockOracle::new(&env, &oracle_addr);
+    let oracle_client = OracleHandle::new(&env, &oracle_addr);
     let price = 50_000_000; // 0.5 XLM
     oracle_client.set_price(&price, &7);
 
@@ -154,7 +200,10 @@ fn test_threshold_direction_below() {
 
     // Check condition: should be true because price < threshold (and direction is BELOW)
     let result = client.check();
-    assert!(result, "Condition should return true when price < threshold and direction is BELOW");
+    assert!(
+        result,
+        "Condition should return true when price < threshold and direction is BELOW"
+    );
 }
 
 #[test]
@@ -163,14 +212,12 @@ fn test_threshold_direction_below_false_when_above() {
     env.mock_all_auths();
 
     // Deploy contracts
-    let condition_id = env.register(PriceThresholdCondition, ());
-    let condition_addr = Address::from_contract_id(&env, &condition_id);
+    let condition_addr = env.register(PriceThresholdCondition, ());
 
-    let oracle_id = env.register(mock_oracle::MockOracle, ());
-    let oracle_addr = Address::from_contract_id(&env, &oracle_id);
+    let oracle_addr = env.register(mock_oracle::MockOracle, ());
 
     // Set oracle price above threshold
-    let oracle_client = mock_oracle::MockOracle::new(&env, &oracle_addr);
+    let oracle_client = OracleHandle::new(&env, &oracle_addr);
     let price = 150_000_000; // 1.5 XLM
     oracle_client.set_price(&price, &7);
 
@@ -181,7 +228,10 @@ fn test_threshold_direction_below_false_when_above() {
 
     // Check condition: should be false because price > threshold (and direction is BELOW)
     let result = client.check();
-    assert!(!result, "Condition should return false when price > threshold and direction is BELOW");
+    assert!(
+        !result,
+        "Condition should return false when price > threshold and direction is BELOW"
+    );
 }
 
 #[test]
@@ -190,13 +240,11 @@ fn test_price_crosses_threshold_dynamic() {
     env.mock_all_auths();
 
     // Deploy contracts
-    let condition_id = env.register(PriceThresholdCondition, ());
-    let condition_addr = Address::from_contract_id(&env, &condition_id);
+    let condition_addr = env.register(PriceThresholdCondition, ());
 
-    let oracle_id = env.register(mock_oracle::MockOracle, ());
-    let oracle_addr = Address::from_contract_id(&env, &oracle_id);
+    let oracle_addr = env.register(mock_oracle::MockOracle, ());
 
-    let oracle_client = mock_oracle::MockOracle::new(&env, &oracle_addr);
+    let oracle_client = OracleHandle::new(&env, &oracle_addr);
     let client = ConditionClient::new(&env, &condition_addr);
     let threshold = 100_000_000; // 1 XLM
 
@@ -205,19 +253,31 @@ fn test_price_crosses_threshold_dynamic() {
 
     // Phase 1: Price starts below threshold
     oracle_client.set_price(&50_000_000, &7);
-    assert!(!client.check(), "Phase 1: Price below threshold, should be false");
+    assert!(
+        !client.check(),
+        "Phase 1: Price below threshold, should be false"
+    );
 
     // Phase 2: Price moves to exactly the threshold
     oracle_client.set_price(&100_000_000, &7);
-    assert!(!client.check(), "Phase 2: Price at threshold, should be false (not greater than)");
+    assert!(
+        !client.check(),
+        "Phase 2: Price at threshold, should be false (not greater than)"
+    );
 
     // Phase 3: Price crosses above the threshold
     oracle_client.set_price(&150_000_000, &7);
-    assert!(client.check(), "Phase 3: Price above threshold, should be true");
+    assert!(
+        client.check(),
+        "Phase 3: Price above threshold, should be true"
+    );
 
     // Phase 4: Price can move back below, condition becomes false again
     oracle_client.set_price(&50_000_000, &7);
-    assert!(!client.check(), "Phase 4: Price back below threshold, should be false");
+    assert!(
+        !client.check(),
+        "Phase 4: Price back below threshold, should be false"
+    );
 }
 
 #[test]
@@ -226,21 +286,15 @@ fn test_multiple_conditions_independent() {
     env.mock_all_auths();
 
     // Deploy two condition contracts and two oracle contracts
-    let condition1_id = env.register(PriceThresholdCondition, ());
-    let condition1_addr = Address::from_contract_id(&env, &condition1_id);
+    let condition1_addr = env.register(PriceThresholdCondition, ());
+    let condition2_addr = env.register(PriceThresholdCondition, ());
 
-    let condition2_id = env.register(PriceThresholdCondition, ());
-    let condition2_addr = Address::from_contract_id(&env, &condition2_id);
-
-    let oracle1_id = env.register(mock_oracle::MockOracle, ());
-    let oracle1_addr = Address::from_contract_id(&env, &oracle1_id);
-
-    let oracle2_id = env.register(mock_oracle::MockOracle, ());
-    let oracle2_addr = Address::from_contract_id(&env, &oracle2_id);
+    let oracle1_addr = env.register(mock_oracle::MockOracle, ());
+    let oracle2_addr = env.register(mock_oracle::MockOracle, ());
 
     // Set different prices on each oracle
-    let oracle1_client = mock_oracle::MockOracle::new(&env, &oracle1_addr);
-    let oracle2_client = mock_oracle::MockOracle::new(&env, &oracle2_addr);
+    let oracle1_client = OracleHandle::new(&env, &oracle1_addr);
+    let oracle2_client = OracleHandle::new(&env, &oracle2_addr);
     oracle1_client.set_price(&50_000_000, &7);
     oracle2_client.set_price(&150_000_000, &7);
 
@@ -252,8 +306,14 @@ fn test_multiple_conditions_independent() {
     client2.initialize(&oracle2_addr, &100_000_000, &THRESHOLD_ABOVE);
 
     // Verify they are independent
-    assert!(!client1.check(), "Condition1 should be false (price below threshold)");
-    assert!(client2.check(), "Condition2 should be true (price above threshold)");
+    assert!(
+        !client1.check(),
+        "Condition1 should be false (price below threshold)"
+    );
+    assert!(
+        client2.check(),
+        "Condition2 should be true (price above threshold)"
+    );
 }
 
 #[test]
@@ -262,13 +322,11 @@ fn test_condition_reads_price_at_call_time() {
     env.mock_all_auths();
 
     // Deploy contracts
-    let condition_id = env.register(PriceThresholdCondition, ());
-    let condition_addr = Address::from_contract_id(&env, &condition_id);
+    let condition_addr = env.register(PriceThresholdCondition, ());
 
-    let oracle_id = env.register(mock_oracle::MockOracle, ());
-    let oracle_addr = Address::from_contract_id(&env, &oracle_id);
+    let oracle_addr = env.register(mock_oracle::MockOracle, ());
 
-    let oracle_client = mock_oracle::MockOracle::new(&env, &oracle_addr);
+    let oracle_client = OracleHandle::new(&env, &oracle_addr);
     let client = ConditionClient::new(&env, &condition_addr);
     let threshold = 100_000_000;
 
@@ -284,7 +342,10 @@ fn test_condition_reads_price_at_call_time() {
 
     // Second check: should read the NEW price from oracle and return true
     // This verifies we read price at call time, not trusting cached values
-    assert!(client.check(), "Second check: price now above threshold, read at call time");
+    assert!(
+        client.check(),
+        "Second check: price now above threshold, read at call time"
+    );
 
     // This demonstrates that the condition reads fresh data each time,
     // not relying on stored state or caller-supplied values

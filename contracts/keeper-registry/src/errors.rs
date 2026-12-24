@@ -152,4 +152,8 @@ pub enum KeeperError {
     /// credits were finalized. The keeper must withdraw finalized rewards or
     /// resolve disputes before executing more tasks. No state was changed.
     TooManyPendingCredits = 41,
+    /// `sweep_fees` or `slash` destination was invalid (the registry itself or
+    /// the reward token contract address), which would break solvency or burn
+    /// funds.
+    InvalidDestination = 42,
 }

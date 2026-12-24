@@ -21,5 +21,3 @@ soroban-sdk = { version = "22.0.1" }
 
 [dev-dependencies]
 soroban-sdk = { version = "22.0.1", features = ["testutils"] }
-keeper-registry = { path = "../../keeper-registry", features = ["testutils"] }
-keeper-registry-test-support = { path = "../../verifiers/test-support", features = ["testutils"] }

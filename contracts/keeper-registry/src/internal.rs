@@ -8,7 +8,7 @@ use soroban_sdk::{token, Address, Env, Vec};
 
 use crate::constants::*;
 use crate::errors::KeeperError;
-use crate::types::{DataKey, PendingCredit, SlashHistory, Task};
+use crate::types::{DataKey, PendingCredit, SlashHistory, Task, TaskStatus};
 
 // ─── E06 — Keeper Staking & Slashing ────────────────────────────────────
 // See `docs/STAKING_DESIGN.md`.
@@ -108,12 +108,15 @@ pub(crate) fn load_task(e: &Env, task_id: u64) -> Result<Task, KeeperError> {
 }
 
 pub(crate) fn save_task(e: &Env, task_id: u64, task: &Task) {
-    e.storage().persistent().set(&DataKey::Task(task_id), task);
-    e.storage().persistent().extend_ttl(
-        &DataKey::Task(task_id),
-        task.ttl_ledgers,
-        task.ttl_ledgers,
-    );
+    let key = DataKey::Task(task_id);
+    e.storage().persistent().set(&key, task);
+    let ttl = match task.status {
+        TaskStatus::Pending | TaskStatus::Claimed => task.ttl_ledgers,
+        TaskStatus::Executed | TaskStatus::Cancelled | TaskStatus::Expired => {
+            task.ttl_ledgers.min(TERMINAL_TASK_TTL_LEDGERS)
+        }
+    };
+    e.storage().persistent().extend_ttl(&key, ttl, ttl);
 }
 
 pub(crate) fn reward_token(e: &Env) -> Result<token::Client<'_>, KeeperError> {
@@ -261,6 +264,32 @@ pub(crate) fn write_slash_history(
         KEEPER_STAKE_BUMP_LEDGERS,
     );
     Ok(())
+}
+
+/// Reverts one slash incident from `SlashHistory` when a slash appeal is
+/// upheld (#996). Removes the storage entry if `count` reaches zero; otherwise
+/// renews its TTL.
+pub(crate) fn revert_slash_history(e: &Env, keeper: &Address, amount: i128) {
+    let current = read_slash_history(e, keeper);
+    let count = current.count.saturating_sub(1);
+    let total_slashed = current.total_slashed.saturating_sub(amount);
+    let key = DataKey::SlashHistory(keeper.clone());
+    if count == 0 {
+        e.storage().persistent().remove(&key);
+    } else {
+        e.storage().persistent().set(
+            &key,
+            &SlashHistory {
+                count,
+                total_slashed,
+            },
+        );
+        e.storage().persistent().extend_ttl(
+            &key,
+            KEEPER_STAKE_BUMP_THRESHOLD,
+            KEEPER_STAKE_BUMP_LEDGERS,
+        );
+    }
 }
 
 /// Adds `amount` to the swept-able protocol fee accumulator (instance storage).

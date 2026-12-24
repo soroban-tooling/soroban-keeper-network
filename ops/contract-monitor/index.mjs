@@ -2,7 +2,7 @@
  * Contract state monitor entrypoint. Reads views only; no signing key is read.
  */
 
-import { buildRegistryClient, buildRpcServer } from "../src/rpc.mjs";
+import { buildRegistryClient, buildRpcServer, resolveNetwork } from "../src/rpc.mjs";
 import { createContractMonitor, startMonitorServer } from "../src/contract-monitor.mjs";
 
 const contractId = process.env.REGISTRY_CONTRACT_ID;
@@ -11,13 +11,21 @@ if (!contractId) {
   process.exit(1);
 }
 
+let network;
+try {
+  network = resolveNetwork(process.env.NETWORK);
+} catch (error) {
+  console.error(`[contract-monitor] ${error.message}`);
+  process.exit(1);
+}
+
 const rpcServer = buildRpcServer({
-  network: process.env.NETWORK,
+  network,
   rpcUrl: process.env.RPC_URL,
 });
 const client = buildRegistryClient({
   contractId,
-  network: process.env.NETWORK,
+  network,
   rpcUrl: process.env.RPC_URL,
   server: rpcServer,
 });

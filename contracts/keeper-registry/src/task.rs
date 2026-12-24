@@ -17,7 +17,7 @@
 //! `impl` block, so a function- or impl-level attribute does not cover them.
 #![allow(clippy::too_many_arguments)]
 
-use soroban_sdk::{contractimpl, log, Address, Bytes, Env};
+use soroban_sdk::{contractimpl, Address, Bytes, Env};
 
 use crate::constants::*;
 use crate::errors::KeeperError;
@@ -54,15 +54,12 @@ impl KeeperRegistry {
     //                  this function's own behavior — only `execute_task`
     //                  consumes it. Any address is accepted (verifiers are
     //                  permissionless).
-    //   condition    — optional on-chain conditional executor. `None` behaves
-    //                  exactly as before this parameter existed; `Some(addr)` is
-    //                  stored on the task but does not change this function's own
-    //                  behavior — only `execute_task` consumes it. Any address is
-    //                  accepted (conditions are permissionless).
     //   condition    — optional pre-claim predicate implementing
-    //                  `ITaskCondition::is_met(task_id)`. `None` preserves the
-    //                  original path; false or failed evaluation leaves the
-    //                  task Pending and returns `ConditionNotMet`.
+    //                  `ITaskCondition::is_met(task_id)` (evaluated only in
+    //                  `claim_task`). `None` preserves the original path;
+    //                  `Some(addr)` is stored on the task and is permissionless
+    //                  (any address is accepted). False or failed evaluation
+    //                  leaves the task Pending and returns `ConditionNotMet`.
     //
     // Returns the new task_id.
 
@@ -143,14 +140,17 @@ impl KeeperRegistry {
             TaskStatus::Pending | TaskStatus::Claimed => {}
             _ => return Err(KeeperError::InvalidTaskStatus),
         }
+        if e.ledger().timestamp() >= task.deadline {
+            return Err(KeeperError::DeadlinePassed);
+        }
 
-        bump_instance(&e);
-        reward_token(&e)?.transfer(&owner, &e.current_contract_address(), &additional);
         task.reward = task
             .reward
             .checked_add(additional)
-            .expect("reward overflow");
+            .ok_or(KeeperError::ArithmeticOverflow)?;
+        bump_instance(&e);
         save_task(&e, task_id, &task);
+        reward_token(&e)?.transfer(&owner, &e.current_contract_address(), &additional);
 
         emit_reward_increased(&e, task_id, task.reward);
         Ok(())
@@ -177,16 +177,19 @@ impl KeeperRegistry {
             TaskStatus::Pending | TaskStatus::Claimed => {}
             _ => return Err(KeeperError::InvalidTaskStatus),
         }
-        if new_deadline <= task.deadline {
+        if new_deadline <= task.deadline || new_deadline <= e.ledger().timestamp() {
             return Err(KeeperError::DeadlinePassed);
         }
 
+        let req_ttl = required_ttl_ledgers(&e, new_deadline);
+        let req_ttl_u32 = u32::try_from(req_ttl).map_err(|_| KeeperError::ArithmeticOverflow)?;
+
         bump_instance(&e);
         task.deadline = new_deadline;
+        task.ttl_ledgers = task.ttl_ledgers.max(req_ttl_u32);
         save_task(&e, task_id, &task);
 
         emit_deadline_extended(&e, task_id, new_deadline);
-        log!(&e, "Task {} deadline extended to {}", task_id, new_deadline);
         Ok(())
     }
     // ── update_verifier ──────────────────────────────────────────────────────
@@ -257,19 +260,19 @@ impl KeeperRegistry {
     //
     //    a. Fetch the task via get_task; if task.condition is None, proceed.
     //    b. If task.condition is Some(addr):
-    //       - Simulate ITaskCondition::is_ready(task_id) against addr.
+    //       - Simulate ITaskCondition::is_met(task_id) against addr.
     //       - Record the simulated CPU/memory cost and boolean outcome.
-    //    c. If is_ready returns false, do not claim; condition not met yet.
-    //    d. If is_ready returns true:
+    //    c. If is_met returns false, do not claim; condition not met yet.
+    //    d. If is_met returns true:
     //       - Calculate: claim_cost = base_claim_tx_cost + condition_sim_cost.
     //       - Only claim if: task.reward >= claim_cost + off_chain_cost + margin.
-    //    e. If simulated is_ready panics or times out, treat as high-risk
+    //    e. If simulated is_met panics or times out, treat as high-risk
     //       and skip or apply stricter validation thresholds.
     //
     // 4. **Panic Isolation:**
     //    If the condition panics (a sign the contract is broken or malicious),
-    //    claim_task catches the panic via try_invoke_contract, returns
-    //    ConditionCheckFailed, and leaves the task Pending and retryable.
+    //    claim_task catches the panic via try_is_met, returns
+    //    ConditionNotMet, and leaves the task Pending and retryable.
     //    The transaction does NOT abort; the keeper is free to retry later
     //    or wait for the deadline and call expire_task to recover escrow.
     //
@@ -327,8 +330,11 @@ impl KeeperRegistry {
         }
 
         bump_instance(&e);
-        if let Some(missed) = missed_claimer {
-            record_missed_claim(&e, &missed);
+        if let Some(missed) = &missed_claimer {
+            // Skip reputation accounting for self-claim takeovers (missed == task.owner)
+            if missed != &task.owner {
+                record_missed_claim(&e, missed);
+            }
         }
         task.status = TaskStatus::Claimed;
         task.claimer = Some(keeper.clone());
@@ -451,7 +457,10 @@ impl KeeperRegistry {
             credit_keeper(&e, &keeper, keeper_net)?;
         }
         accrue_fee(&e, fee)?;
-        record_success(&e, &keeper);
+        // Skip reputation accounting for self-executed tasks (keeper == task.owner)
+        if keeper != task.owner {
+            record_success(&e, &keeper);
+        }
 
         task.status = TaskStatus::Executed;
         save_task(&e, task_id, &task);
@@ -487,6 +496,14 @@ impl KeeperRegistry {
         // Effects before interaction: a re-entrant cancel must find the task
         // already Cancelled and be rejected by the status guard above.
         let refund = task.reward;
+        
+        // Record missed claim for the previous claimer (unless it's the owner)
+        if let Some(claimer) = &task.claimer {
+            if claimer != &task.owner {
+                record_missed_claim(&e, claimer);
+            }
+        }
+        
         task.status = TaskStatus::Cancelled;
         save_task(&e, task_id, &task);
 
@@ -521,6 +538,14 @@ impl KeeperRegistry {
         // now sees status Expired and is rejected by the guard above, so the
         // refund can never be paid twice out of the contract's pooled escrow.
         bump_instance(&e);
+        
+        // Record missed claim for the previous claimer (unless it's the owner)
+        if let Some(claimer) = &task.claimer {
+            if claimer != &task.owner {
+                record_missed_claim(&e, claimer);
+            }
+        }
+        
         task.status = TaskStatus::Expired;
         save_task(&e, task_id, &task);
 
@@ -560,10 +585,34 @@ impl KeeperRegistry {
         bump_instance(&e);
         // Effects before interaction.
         // Issue #1003: remove the entry instead of setting to 0 to avoid ledger bloat
+        // Effects before interaction. Remove the entry rather than storing 0
+        // so a fully withdrawn keeper does not retain an empty persistent slot.
         e.storage().persistent().remove(&key);
         reward_token(&e)?.transfer(&e.current_contract_address(), &keeper, &balance);
 
         emit_rewards_withdrawn(&e, &keeper, balance);
         Ok(balance)
+    }
+
+    // ── renew_task_ttl ───────────────────────────────────────────────────────
+    //
+    // Permissionless: any caller can extend the instance and persistent TTL of
+    // an active (`Pending` or `Claimed`) task without altering any task fields.
+    // Terminal tasks are rejected with `InvalidTaskStatus`.
+
+    pub fn renew_task_ttl(e: Env, task_id: u64) -> Result<(), KeeperError> {
+        let task = load_task(&e, task_id)?;
+        match task.status {
+            TaskStatus::Pending | TaskStatus::Claimed => {}
+            _ => return Err(KeeperError::InvalidTaskStatus),
+        }
+
+        bump_instance(&e);
+        e.storage().persistent().extend_ttl(
+            &DataKey::Task(task_id),
+            task.ttl_ledgers,
+            task.ttl_ledgers,
+        );
+        Ok(())
     }
 }

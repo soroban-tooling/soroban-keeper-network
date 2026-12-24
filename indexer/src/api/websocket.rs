@@ -27,6 +27,7 @@ use super::rate_limit::ClientIdentity;
 use super::types::ApiError;
 use super::ApiState;
 use crate::events::{EventType, IndexedEvent};
+use crate::metrics::WebsocketRejectionReason;
 
 /// Events replayed per batch when catching a reconnecting client up.
 const REPLAY_PAGE_SIZE: u32 = 200;
@@ -127,6 +128,13 @@ impl AdmissionError {
         match self {
             Self::GlobalLimit => "websocket_global_limit",
             Self::ClientLimit => "websocket_client_limit",
+        }
+    }
+
+    fn rejection_reason(self) -> WebsocketRejectionReason {
+        match self {
+            Self::GlobalLimit => WebsocketRejectionReason::GlobalLimit,
+            Self::ClientLimit => WebsocketRejectionReason::ClientLimit,
         }
     }
 }
@@ -254,6 +262,9 @@ pub async fn subscribe(
     let filter = match Filter::from_query(&query) {
         Ok(filter) => filter,
         Err(message) => {
+            state
+                .metrics
+                .record_websocket_rejection(WebsocketRejectionReason::InvalidSubscription);
             return (
                 StatusCode::BAD_REQUEST,
                 Json(ApiError::new("invalid_subscription", message)),
@@ -264,6 +275,9 @@ pub async fn subscribe(
     let permit = match limits.try_acquire(&identity.0) {
         Ok(permit) => permit,
         Err(err) => {
+            state
+                .metrics
+                .record_websocket_rejection(err.rejection_reason());
             return (
                 StatusCode::TOO_MANY_REQUESTS,
                 Json(ApiError::new(
@@ -304,11 +318,9 @@ async fn handle_socket(
         let mut cursor = after;
         loop {
             let Some(page_size) = limits.next_replay_page_size(replayed) else {
-                let _ = send(
+                close_with(
                     &mut sink,
-                    &ServerMessage::Closed {
-                        reason: format!("replay limit reached; reconnect with ?after={cursor}"),
-                    },
+                    format!("replay limit reached; reconnect with ?after={cursor}"),
                 )
                 .await;
                 return;
@@ -375,14 +387,13 @@ async fn handle_socket(
     }
 
     let mut live = live;
+    let mut idle_deadline = tokio::time::Instant::now() + limits.idle_timeout;
     loop {
         tokio::select! {
-            _ = tokio::time::sleep(limits.idle_timeout) => {
-                let _ = send(
+            _ = tokio::time::sleep_until(idle_deadline) => {
+                close_with(
                     &mut sink,
-                    &ServerMessage::Closed {
-                        reason: "idle timeout; reconnect with ?after=<last cursor>".to_string(),
-                    },
+                    "idle timeout; reconnect with ?after=<last cursor>".to_string(),
                 )
                 .await;
                 break;
@@ -390,7 +401,10 @@ async fn handle_socket(
             // A client that closes the socket ends the subscription.
             incoming = incoming.next() => match incoming {
                 None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
-                Some(Ok(_)) => continue,
+                Some(Ok(_)) => {
+                    idle_deadline = tokio::time::Instant::now() + limits.idle_timeout;
+                    continue;
+                }
             },
             received = live.recv() => match received {
                 Ok(event) => {
@@ -404,18 +418,17 @@ async fn handle_socket(
                     if send(&mut sink, &ServerMessage::Event { event }).await.is_err() {
                         break;
                     }
+                    idle_deadline = tokio::time::Instant::now() + limits.idle_timeout;
                 }
                 // A subscriber too slow to keep up is disconnected rather than
                 // allowed to stall ingestion for everyone else. It reconnects
                 // with its last cursor and replays what it missed.
                 Err(RecvError::Lagged(missed)) => {
-                    let _ = send(
+                    close_with(
                         &mut sink,
-                        &ServerMessage::Closed {
-                            reason: format!(
-                                "subscriber fell {missed} events behind; reconnect with ?after=<last cursor>"
-                            ),
-                        },
+                        format!(
+                            "subscriber fell {missed} events behind; reconnect with ?after=<last cursor>"
+                        ),
                     )
                     .await;
                     break;
@@ -442,9 +455,12 @@ where
         .map_err(|_| ())
 }
 
-async fn close_with(socket: WebSocket, reason: String) {
-    let (mut sink, _) = socket.split();
-    let _ = send(&mut sink, &ServerMessage::Closed { reason }).await;
+async fn close_with<S>(sink: &mut S, reason: String)
+where
+    S: SinkExt<Message> + Unpin,
+{
+    let _ = send(sink, &ServerMessage::Closed { reason }).await;
+    let _ = sink.send(Message::Close(None)).await;
 }
 
 #[cfg(test)]
@@ -533,7 +549,15 @@ mod tests {
             limits.try_acquire("ip:192.0.2.1").err(),
             Some(AdmissionError::ClientLimit)
         );
+        assert_eq!(
+            AdmissionError::ClientLimit.rejection_reason(),
+            WebsocketRejectionReason::ClientLimit
+        );
         drop(first);
+        assert!(
+            limits.clients.lock().expect("lock").is_empty(),
+            "idle client semaphore must be pruned when its last permit is released"
+        );
         assert!(limits.try_acquire("ip:192.0.2.1").is_ok());
     }
 
@@ -545,6 +569,10 @@ mod tests {
         assert_eq!(
             limits.try_acquire("ip:192.0.2.3").err(),
             Some(AdmissionError::GlobalLimit)
+        );
+        assert_eq!(
+            AdmissionError::GlobalLimit.rejection_reason(),
+            WebsocketRejectionReason::GlobalLimit
         );
     }
 

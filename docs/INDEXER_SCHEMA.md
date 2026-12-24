@@ -87,16 +87,17 @@ Exposed via `Store::checkpoint`/`save_checkpoint`, and via the REST
 
 ### `ledger_fingerprints`
 
-Per-ledger content fingerprints, so a ledger the RPC source later reports
-*differently* is detected rather than silently absorbed (reorg/RPC-view
-discrepancy detection, issue 0224). A row is written the first time a
-ledger is observed and **never updated** — on a disagreement, the original
-is the only evidence the two views ever differed, so overwriting it would
-destroy exactly the thing this table exists to preserve.
+Per-contract, per-ledger content fingerprints, so a ledger the RPC source later
+reports *differently* is detected rather than silently absorbed (reorg/RPC-view
+discrepancy detection, issues 0224 and 986). A row is written the first time a
+`(contract_id, ledger)` pair is observed and **never updated** — on a
+disagreement, the original is the only evidence the two views ever differed, so
+overwriting it would destroy exactly the thing this table exists to preserve.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `ledger` | `INTEGER PRIMARY KEY` | The ledger this fingerprint covers. |
+| `contract_id` | `TEXT NOT NULL` | Contract identifier this fingerprint belongs to (`PRIMARY KEY (contract_id, ledger)`). |
+| `ledger` | `INTEGER NOT NULL` | The ledger this fingerprint covers (`PRIMARY KEY (contract_id, ledger)`). |
 | `event_count` | `INTEGER NOT NULL` | How many events the source reported for this ledger, at first sight. |
 | `digest` | `INTEGER NOT NULL` | An order-independent digest over the ledger's events. Stored as `INTEGER` (SQLite has no unsigned type); read back through the same cast it was written with. |
 | `first_seen_at` | `INTEGER NOT NULL` | When this fingerprint was recorded. |

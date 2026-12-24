@@ -1,20 +1,29 @@
 //! Integration tests for outbound alerts and governance notifications (Issue #505 and Issue #0240).
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use keeper_indexer::alerts::{
-    AdminTransferredRule, AlertManager, AlertRule, AlertSeverity, AlertSystemConfig,
-    FeeUpdatedRule, FeesSweptThresholdRule, InMemoryTransport, NewProposalRule, PausedRule,
-    VotingWindowClosingSoonRule,
+    AdminTransferredRule, Alert, AlertError, AlertManager, AlertRule, AlertSeverity,
+    AlertSystemConfig, AlertTransport, FeeUpdatedRule, FeesSweptThresholdRule, InMemoryTransport,
+    NewProposalRule, PausedRule, VotingWindowClosingSoonRule, WebhookTransport,
 };
-use keeper_indexer::event::{Event, EventCursor, EventPayload};
+use keeper_indexer::events::{EventPayload, IndexedEvent};
 
 const PROPOSER: &str = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const VOTER_A: &str = "GBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 const VOTER_B: &str = "GCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
 
-fn at(ledger: u32, event_index: u32, payload: EventPayload) -> Event {
-    Event::new(EventCursor::new(ledger, 0, event_index), payload)
+fn at(ledger: u32, event_index: u32, payload: EventPayload) -> IndexedEvent {
+    IndexedEvent {
+        cursor: 0,
+        ledger,
+        ledger_close_time: 0,
+        tx_hash: String::new(),
+        event_index,
+        event_type: payload.event_type(),
+        payload,
+    }
 }
 
 #[tokio::test]
@@ -90,7 +99,7 @@ async fn voting_window_closing_soon_fires_when_unparticipated() {
                 proposal_id,
                 voter: VOTER_B.to_string(),
                 support: 1,
-                voting_power: Some(250_000),
+                voting_power: Some(250_000.into()),
             },
         ))
         .await;
@@ -150,7 +159,7 @@ async fn voting_window_closing_soon_suppressed_when_token_holder_voted() {
                 proposal_id,
                 voter: VOTER_A.to_string(),
                 support: 1,
-                voting_power: Some(500_000),
+                voting_power: Some(500_000.into()),
             },
         ))
         .await;
@@ -196,7 +205,7 @@ async fn both_governance_rules_combined_in_alert_manager() {
                 proposal_id: 1,
                 voter: VOTER_B.to_string(),
                 support: 0,
-                voting_power: Some(10_000),
+                voting_power: Some(10_000.into()),
             },
         ),
     ];
@@ -254,8 +263,8 @@ async fn high_signal_registry_rules_fire_accurately() {
             0,
             EventPayload::FeesSwept {
                 treasury: "G_TREASURY".to_string(),
-                amount: 9_999_999,
-                remaining: 0,
+                amount: 9_999_999.into(),
+                remaining: 0.into(),
             },
         ))
         .await;
@@ -268,8 +277,8 @@ async fn high_signal_registry_rules_fire_accurately() {
             0,
             EventPayload::FeesSwept {
                 treasury: "G_TREASURY".to_string(),
-                amount: 15_000_000,
-                remaining: 0,
+                amount: 15_000_000.into(),
+                remaining: 0.into(),
             },
         ))
         .await;
@@ -292,4 +301,36 @@ fn alert_system_config_builds_manager_from_config() {
 
     let manager = config.build_manager();
     assert_eq!(manager.active_incidents().len(), 0);
+}
+
+#[tokio::test]
+async fn persisted_alert_incidents_deduplicate_across_restart() {
+    let store = keeper_indexer::store::Store::connect("sqlite::memory:")
+        .await
+        .expect("connect in-memory sqlite");
+
+    let event = at(
+        100,
+        0,
+        EventPayload::ProposalCreated {
+            proposal_id: 77,
+            proposer: PROPOSER.to_string(),
+            eta: 200_000,
+            action: Some("SetFeeBps(300)".to_string()),
+        },
+    );
+
+    // First manager instance fires and persists the incident.
+    let t1 = Arc::new(InMemoryTransport::new());
+    let m1 = AlertManager::with_store(t1.clone(), vec![Box::new(NewProposalRule)], store.clone());
+    let d1 = m1.evaluate(&event).await;
+    assert_eq!(d1.len(), 1);
+    assert_eq!(t1.get_alerts().len(), 1);
+
+    // Simulate restart: brand-new AlertManager with empty in-memory set on the same store.
+    let t2 = Arc::new(InMemoryTransport::new());
+    let m2 = AlertManager::with_store(t2.clone(), vec![Box::new(NewProposalRule)], store.clone());
+    let d2 = m2.evaluate(&event).await;
+    assert_eq!(d2.len(), 0, "replayed event must not duplicate alert");
+    assert_eq!(t2.get_alerts().len(), 0);
 }

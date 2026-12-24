@@ -47,7 +47,8 @@ fn test_vesting_cliff_and_tranche_boundaries() {
 
     // 1. REFUSAL BEFORE CLIFF
     // At Day 90 (halfway through cliff): contract MUST refuse release!
-    env.ledger().set_timestamp(start_time + 3 * tranche_interval);
+    env.ledger()
+        .set_timestamp(start_time + 3 * tranche_interval);
     let res_early = client.try_release();
     assert_eq!(
         res_early.unwrap_err().unwrap(),
@@ -73,21 +74,24 @@ fn test_vesting_cliff_and_tranche_boundaries() {
     );
 
     // 4. TRANCHE 7 BOUNDARY (Month 7)
-    env.ledger().set_timestamp(start_time + 7 * tranche_interval);
+    env.ledger()
+        .set_timestamp(start_time + 7 * tranche_interval);
     let tranche7 = client.release();
     assert_eq!(tranche7, 1_000);
     assert_eq!(token_client.balance(&beneficiary), 7_000);
 
     // 5. TRANCHE 8 - 12 BOUNDARIES
     for tranche in 8..=12 {
-        env.ledger().set_timestamp(start_time + (tranche as u64) * tranche_interval);
+        env.ledger()
+            .set_timestamp(start_time + (tranche as u64) * tranche_interval);
         let amount = client.release();
         assert_eq!(amount, 1_000);
     }
     assert_eq!(token_client.balance(&beneficiary), 12_000);
 
     // 6. AFTER 100% VESTING
-    env.ledger().set_timestamp(start_time + 15 * tranche_interval);
+    env.ledger()
+        .set_timestamp(start_time + 15 * tranche_interval);
     let res_finished = client.try_release();
     assert_eq!(
         res_finished.unwrap_err().unwrap(),

@@ -126,12 +126,17 @@ struct Indexer {
 
 impl Indexer {
     fn spawn(rpc: SocketAddr, name: &str) -> Self {
+        Self::spawn_with_env(rpc, name, &[])
+    }
+
+    fn spawn_with_env(rpc: SocketAddr, name: &str, extra_env: &[(&str, &str)]) -> Self {
         let port = free_port();
         let db =
             std::env::temp_dir().join(format!("keeper-indexer-{name}-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&db);
 
-        let child = Command::new(env!("CARGO_BIN_EXE_keeper-indexer"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_keeper-indexer"));
+        command
             .env_clear()
             .env("INDEXER_RPC_URL", format!("http://{rpc}"))
             .env("INDEXER_CONTRACT_ID", CONTRACT_ID)
@@ -139,7 +144,11 @@ impl Indexer {
             .env("INDEXER_START_LEDGER", "1")
             .env("INDEXER_BIND_ADDRESS", format!("127.0.0.1:{port}"))
             .env("INDEXER_POLL_INTERVAL_SECS", "1")
-            .env("INDEXER_CACHE_TTL_SECS", "0")
+            .env("INDEXER_CACHE_TTL_SECS", "0");
+        for (key, value) in extra_env {
+            command.env(key, value);
+        }
+        let child = command
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .kill_on_drop(true)
@@ -243,6 +252,50 @@ async fn ingests_fixture_events_and_serves_them_over_the_real_listener() {
         .expect("wait");
     assert!(status.success(), "unclean shutdown: {status}");
     assert!(indexer.get_json("/v1/health").await.is_none());
+}
+
+#[tokio::test]
+async fn starts_with_every_log_format_and_otlp_combination() {
+    // Regression test: installing the global tracing subscriber twice aborts
+    // startup before the listener ever binds. Each combination must reach a
+    // healthy backfill and then shut down cleanly.
+    let rpc = start_rpc(false).await;
+    let otlp_endpoint = format!("http://127.0.0.1:{}", free_port());
+    let combinations: [(&str, &[(&str, &str)]); 4] = [
+        ("human-no-otlp", &[("INDEXER_LOG_FORMAT", "human")]),
+        ("json-no-otlp", &[("INDEXER_LOG_FORMAT", "json")]),
+        (
+            "human-with-otlp",
+            &[
+                ("INDEXER_LOG_FORMAT", "human"),
+                ("INDEXER_OTLP_ENDPOINT", otlp_endpoint.as_str()),
+            ],
+        ),
+        (
+            "json-with-otlp",
+            &[
+                ("INDEXER_LOG_FORMAT", "json"),
+                ("INDEXER_OTLP_ENDPOINT", otlp_endpoint.as_str()),
+            ],
+        ),
+    ];
+
+    for (name, extra_env) in combinations {
+        let mut indexer = Indexer::spawn_with_env(rpc, name, extra_env);
+        let health = indexer
+            .wait_for("/v1/health", |status, body| {
+                status == 200 && body["backfill_complete"] == true
+            })
+            .await;
+        assert_eq!(health["last_ingested_ledger"], TIP, "{name}");
+
+        indexer.terminate();
+        let status = tokio::time::timeout(WAIT, indexer.child.wait())
+            .await
+            .unwrap_or_else(|_| panic!("{name}: timed out waiting for shutdown"))
+            .expect("wait");
+        assert!(status.success(), "{name}: unclean shutdown: {status}");
+    }
 }
 
 #[tokio::test]

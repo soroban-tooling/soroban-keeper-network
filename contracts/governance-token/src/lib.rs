@@ -137,6 +137,9 @@ impl GovernanceToken {
         env.storage()
             .persistent()
             .set(&DataKey::Vesting(core_team.clone()), &team_vesting);
+        env.storage()
+            .persistent()
+            .extend_ttl(&DataKey::Vesting(core_team.clone()), 100_000, 300_000);
 
         env.events().publish(
             (Symbol::new(&env, "mint"), admin.clone(), core_team.clone()),
@@ -201,7 +204,12 @@ impl GovernanceToken {
                 expiration_ledger,
             };
             env.storage().persistent().set(&key, &val);
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, 100_000, 300_000);
         }
+
+        env.storage().instance().extend_ttl(100_000, 300_000);
 
         env.events()
             .publish((symbol_short!("approve"), from, spender), amount);
@@ -288,6 +296,13 @@ impl GovernanceToken {
             return Err(TokenError::InsufficientBalance);
         }
 
+        // Short-circuit: self-transfer does not mutate balance after validation
+        if from == to {
+            env.events()
+                .publish((Symbol::new(&env, "transfer"), from, to), amount);
+            return Ok(());
+        }
+
         let to_balance = Self::balance(env.clone(), to.clone());
         Self::set_balance(&env, &from, from_balance - amount);
         Self::set_balance(&env, &to, to_balance + amount);
@@ -327,11 +342,7 @@ impl GovernanceToken {
             return Err(TokenError::InsufficientBalance);
         }
 
-        let to_balance = Self::balance(env.clone(), to.clone());
-        Self::set_balance(&env, &from, from_balance - amount);
-        Self::set_balance(&env, &to, to_balance + amount);
-
-        // Deduct allowance
+        // Deduct allowance first (before short-circuit check)
         let key = DataKey::Allowance(AllowanceDataKey {
             from: from.clone(),
             spender: spender.clone(),
@@ -340,12 +351,30 @@ impl GovernanceToken {
             .storage()
             .persistent()
             .get::<DataKey, AllowanceValue>(&key)
-            .unwrap();
-        let next_val = AllowanceValue {
-            amount: current_allowance - amount,
-            expiration_ledger: val.expiration_ledger,
-        };
-        env.storage().persistent().set(&key, &next_val);
+            .ok_or(TokenError::InsufficientAllowance)?;
+        let remaining_allowance = current_allowance - amount;
+        
+        if remaining_allowance == 0 {
+            env.storage().persistent().remove(&key);
+        } else {
+            let next_val = AllowanceValue {
+                amount: remaining_allowance,
+                expiration_ledger: val.expiration_ledger,
+            };
+            env.storage().persistent().set(&key, &next_val);
+            env.storage().persistent().extend_ttl(&key, 100_000, 300_000);
+        }
+
+        // Short-circuit: self-transfer does not mutate balance after validation
+        if from == to {
+            env.events()
+                .publish((Symbol::new(&env, "transfer"), from, to), amount);
+            return Ok(());
+        }
+
+        let to_balance = Self::balance(env.clone(), to.clone());
+        Self::set_balance(&env, &from, from_balance - amount);
+        Self::set_balance(&env, &to, to_balance + amount);
 
         env.events()
             .publish((Symbol::new(&env, "transfer"), from, to), amount);
@@ -372,6 +401,8 @@ impl GovernanceToken {
         }
 
         Self::set_balance(&env, &from, from_balance - amount);
+
+        env.storage().instance().extend_ttl(100_000, 300_000);
 
         env.events()
             .publish((Symbol::new(&env, "burn"), from), amount);
@@ -417,12 +448,21 @@ impl GovernanceToken {
             .storage()
             .persistent()
             .get::<DataKey, AllowanceValue>(&key)
-            .unwrap();
-        let next_val = AllowanceValue {
-            amount: current_allowance - amount,
-            expiration_ledger: val.expiration_ledger,
-        };
-        env.storage().persistent().set(&key, &next_val);
+            .ok_or(TokenError::InsufficientAllowance)?;
+        let remaining_allowance = current_allowance - amount;
+        
+        if remaining_allowance == 0 {
+            env.storage().persistent().remove(&key);
+        } else {
+            let next_val = AllowanceValue {
+                amount: remaining_allowance,
+                expiration_ledger: val.expiration_ledger,
+            };
+            env.storage().persistent().set(&key, &next_val);
+            env.storage().persistent().extend_ttl(&key, 100_000, 300_000);
+        }
+
+        env.storage().instance().extend_ttl(100_000, 300_000);
 
         env.events()
             .publish((Symbol::new(&env, "burn"), from), amount);
@@ -485,6 +525,62 @@ impl GovernanceToken {
         } else {
             0
         }
+    }
+
+    /// Permissionless helper to extend TTL of a vesting schedule.
+    /// This allows anyone to keep a vesting schedule alive indefinitely
+    /// across multi-year horizons by periodically renewing its TTL.
+    pub fn renew_vesting_ttl(env: Env, id: Address) -> Result<(), TokenError> {
+        let key = DataKey::Vesting(id);
+        if env
+            .storage()
+            .persistent()
+            .get::<DataKey, VestingSchedule>(&key)
+            .is_some()
+        {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, 100_000, 300_000);
+            Ok(())
+        } else {
+            Err(TokenError::Unauthorized)
+        }
+    }
+
+    /// Permissionless helper to extend TTL of a balance checkpoint.
+    /// This allows anyone to keep balance checkpoints alive indefinitely
+    /// across multi-year horizons by periodically renewing their TTL.
+    pub fn renew_balance_ttl(env: Env, id: Address) -> Result<(), TokenError> {
+        let count_key = DataKey::CheckpointCount(id.clone());
+        let count: u32 = env
+            .storage()
+            .persistent()
+            .get(&count_key)
+            .unwrap_or(0);
+        if count == 0 {
+            return Err(TokenError::Unauthorized);
+        }
+
+        // Extend TTL for the balance itself
+        env.storage()
+            .persistent()
+            .extend_ttl(&DataKey::Balance(id.clone()), 100_000, 300_000);
+
+        // Extend TTL for the checkpoint count
+        env.storage()
+            .persistent()
+            .extend_ttl(&count_key, 100_000, 300_000);
+
+        // Extend TTL for all checkpoints
+        for i in 0..count {
+            env.storage().persistent().extend_ttl(
+                &DataKey::Checkpoint(id.clone(), i),
+                100_000,
+                300_000,
+            );
+        }
+
+        Ok(())
     }
 
     // ── Internal Helpers ───────────────────────────────────────────────────

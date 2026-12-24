@@ -1,7 +1,7 @@
 //! Administrative entry points: configuration, the pause switch, fee and
 //! treasury control, and the upgrade hook.
 
-use soroban_sdk::{contractimpl, log, Address, BytesN, Env};
+use soroban_sdk::{contractimpl, Address, BytesN, Env};
 
 use crate::constants::MAX_REPUTATION_FLOOR_BPS;
 use crate::errors::KeeperError;
@@ -213,6 +213,37 @@ impl KeeperRegistry {
         pending_admin.require_auth();
         bump_instance(&e);
         
+    // ── two-step admin transfer ───────────────────────────────────────────────
+    //
+    // A DAO or multisig cannot always gather the current and incoming admin's
+    // signatures in one transaction. propose_admin records the successor,
+    // accept_admin moves the role once the successor authorizes, and
+    // cancel_admin_transfer lets the current admin withdraw a stale proposal.
+
+    pub fn propose_admin(
+        e: Env,
+        admin: Address,
+        pending_admin: Address,
+    ) -> Result<(), KeeperError> {
+        require_admin(&e, &admin)?;
+        bump_instance(&e);
+        e.storage()
+            .instance()
+            .set(&DataKey::PendingAdmin, &pending_admin);
+        emit_admin_transfer_proposed(&e, &admin, &pending_admin);
+        Ok(())
+    }
+
+    pub fn accept_admin(e: Env, pending_admin: Address) -> Result<(), KeeperError> {
+        let pending: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::PendingAdmin)
+            .ok_or(KeeperError::Unauthorized)?;
+        if pending != pending_admin {
+            return Err(KeeperError::Unauthorized);
+        }
+        pending_admin.require_auth();
         let old_admin: Address = e
             .storage()
             .instance()
@@ -222,6 +253,9 @@ impl KeeperRegistry {
         e.storage().instance().set(&DataKey::Admin, &pending_admin);
         e.storage().instance().remove(&DataKey::PendingAdmin);
         
+        bump_instance(&e);
+        e.storage().instance().set(&DataKey::Admin, &pending_admin);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
         emit_admin_transferred(&e, &old_admin, &pending_admin);
         Ok(())
     }
@@ -236,6 +270,14 @@ impl KeeperRegistry {
         bump_instance(&e);
         e.storage().instance().remove(&DataKey::PendingAdmin);
         emit_admin_transfer_cancelled(&e, &admin);
+    pub fn cancel_admin_transfer(e: Env, admin: Address) -> Result<(), KeeperError> {
+        require_admin(&e, &admin)?;
+        let pending: Option<Address> = e.storage().instance().get(&DataKey::PendingAdmin);
+        bump_instance(&e);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+        if let Some(pending_admin) = pending {
+            emit_admin_transfer_cancelled(&e, &admin, &pending_admin);
+        }
         Ok(())
     }
     // ── upgrade ───────────────────────────────────────────────────────────────
@@ -255,7 +297,6 @@ impl KeeperRegistry {
 
         e.deployer()
             .update_current_contract_wasm(new_wasm_hash.clone());
-        log!(&e, "Contract upgraded by {} to {:?}", admin, new_wasm_hash);
         Ok(())
     }
     // ── sweep_fees ────────────────────────────────────────────────────────────
@@ -282,6 +323,14 @@ impl KeeperRegistry {
 
         if amount <= 0 {
             return Err(KeeperError::InvalidReward);
+        }
+        let token_addr: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::RewardToken)
+            .ok_or(KeeperError::NotInitialized)?;
+        if treasury == e.current_contract_address() || treasury == token_addr {
+            return Err(KeeperError::InvalidDestination);
         }
         let accrued: i128 = e
             .storage()

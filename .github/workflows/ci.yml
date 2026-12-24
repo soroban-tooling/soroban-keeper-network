@@ -177,6 +177,34 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      - name: Build release WASM (keeper-governance)
+        run: |
+          cargo build --locked --release \
+            --target wasm32-unknown-unknown \
+            --package keeper-governance
+
+      - name: Upload keeper-governance WASM artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: keeper-governance-wasm
+          path: target/wasm32-unknown-unknown/release/keeper_governance.wasm
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Build release WASM (governance-token)
+        run: |
+          cargo build --locked --release \
+            --target wasm32-unknown-unknown \
+            --package governance-token
+
+      - name: Upload governance-token WASM artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: governance-token-wasm
+          path: target/wasm32-unknown-unknown/release/governance_token.wasm
+          retention-days: 14
+          if-no-files-found: error
+
   # ───────────────────────────────────────────────────────────────────────────
   # ADVISORY — clippy. Findings appear as inline PR annotations.
   # ───────────────────────────────────────────────────────────────────────────
@@ -296,10 +324,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Download WASM artifact
+      - name: Download WASM artifacts
         uses: actions/download-artifact@v8
         with:
-          name: keeper-registry-wasm
+          pattern: "*-wasm"
+          path: wasm
+          merge-multiple: true
+
+      - name: Download treasury WASM artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: treasury-wasm
           path: wasm
 
       - name: Install wasm-opt
@@ -311,41 +346,53 @@ jobs:
 
       - name: Optimize and report
         run: |
-          RAW=wasm/keeper_registry.wasm
           # Soroban contracts are built against a WASM target that emits
           # bulk-memory and sign-extension instructions. wasm-opt rejects both
           # unless the features are enabled explicitly, so these flags are
           # required, not tuning. `stellar contract optimize` passes the same set.
-          wasm-opt -Oz --strip-debug \
-            --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
-            "$RAW" -o optimized.wasm
-          raw_bytes=$(stat -c%s "$RAW")
-          opt_bytes=$(stat -c%s optimized.wasm)
+          for name in keeper_registry keeper_governance governance_token; do
+            wasm-opt -Oz --strip-debug \
+              --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
+              "wasm/${name}.wasm" -o "optimized-${name}.wasm"
+          done
+
+          opt_bytes=$(stat -c%s optimized-keeper_registry.wasm)
 
           # Baseline is the last-known-good optimized size, committed at
           # .github/wasm-size-baseline.txt (see docs/CI.md for the update
           # process). Comparing against it turns this from "here is a number"
           # into "here is whether this PR moved the needle."
           baseline_bytes=$(grep -o '^[0-9]\+' .github/wasm-size-baseline.txt)
-          delta=$((opt_bytes - baseline_bytes))
+          delta=$((opt_reg_bytes - baseline_bytes))
           # Integer percentage (rounds toward zero), one decimal place, no bc/python dependency.
           delta_pct_x10=$((delta * 1000 / baseline_bytes))
           delta_pct_whole=$((delta_pct_x10 / 10))
           delta_pct_frac=$((delta_pct_x10 % 10))
           if [ "$delta_pct_frac" -lt 0 ]; then delta_pct_frac=$((-delta_pct_frac)); fi
 
+          # Target threshold for keeper-treasury (optimized bytes).
+          treasury_threshold_bytes=30720
+          treasury_delta=$((opt_treas_bytes - treasury_threshold_bytes))
+
           {
             echo "### Contract WASM size"
             echo
-            echo "| Build | Bytes | KiB |"
-            echo "|-------|-------|-----|"
-            printf '| release | %s | %s |\n' "$raw_bytes" "$((raw_bytes / 1024))"
-            printf '| release + wasm-opt -Oz | %s | %s |\n' "$opt_bytes" "$((opt_bytes / 1024))"
+            echo "| Contract | Build | Bytes | KiB |"
+            echo "|----------|-------|-------|-----|"
+            for name in keeper_registry keeper_governance governance_token; do
+              raw_bytes=$(stat -c%s "wasm/${name}.wasm")
+              opt_bytes=$(stat -c%s "optimized-${name}.wasm")
+              printf '| `%s.wasm` | release | %s | %s |\n' "$name" "$raw_bytes" "$((raw_bytes / 1024))"
+              printf '| `%s.wasm` | release + wasm-opt -Oz | %s | %s |\n' "$name" "$opt_bytes" "$((opt_bytes / 1024))"
+            done
             echo
-            echo "The optimized figure is what actually gets deployed to the network."
+            echo "The optimized figures are what actually gets deployed to the network."
             echo
-            printf 'Baseline (`.github/wasm-size-baseline.txt`): **%s bytes**. Delta: **%+d bytes (%+d.%d%%)**.\n' \
+            printf 'Baseline (`.github/wasm-size-baseline.txt`, `keeper_registry.wasm`): **%s bytes**. Delta: **%+d bytes (%+d.%d%%)**.\n' \
               "$baseline_bytes" "$delta" "$delta_pct_whole" "$delta_pct_frac"
+            echo
+            printf '`keeper-treasury` target threshold: **%s bytes**. Delta: **%+d bytes**.\n' \
+              "$treasury_threshold_bytes" "$treasury_delta"
             echo
             # 5% is picked because ordinary incremental changes (a new field,
             # an extra check) move the optimized binary by a small fraction
@@ -354,7 +401,10 @@ jobs:
             # debug info or an unintended dependency leaking into release).
             # Advisory only, per this job's continue-on-error policy.
             if [ "$delta_pct_x10" -ge 50 ]; then
-              echo "**:warning: WASM size grew by more than 5% relative to the baseline.** If this is intentional, update \`.github/wasm-size-baseline.txt\` per \`docs/CI.md\` before merging."
+              echo "**:warning: `keeper-registry` WASM size grew by more than 5% relative to the baseline.** If this is intentional, update \`.github/wasm-size-baseline.txt\` per \`docs/CI.md\` before merging."
+            fi
+            if [ "$opt_treas_bytes" -gt "$treasury_threshold_bytes" ]; then
+              echo "**:warning: `keeper-treasury` WASM size exceeded target threshold (${treasury_threshold_bytes} bytes).**"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -1201,12 +1251,18 @@ jobs:
   # it passes when all REQUIRED jobs pass and ignores advisory outcomes.
   # ───────────────────────────────────────────────────────────────────────────
   # ───────────────────────────────────────────────────────────────────────────
-  # ADVISORY — example tooling. Verifies that every Node example declares a
-  # test command, then builds/tests the examples that have no job of their own
-  # (examples/keeper-bot has `bot`, examples/keeper-bot-v2 has `bot-v2`).
-  # Path-guarded: runs the work only when examples/, the SDKs or this file
-  # change, and reports success otherwise. Not in `ci-required` yet, the same
-  # way `cli` was introduced; promoting it is a maintainer decision.
+  # ADVISORY — example tooling. Examples rot when nothing builds them, so this
+  # job checks that every example declares a test command and then runs them
+  # through scripts/test-examples.sh:
+  #   - every Node example under examples/ (`npm test`, plus `npm run lint`
+  #     where defined); keeper-bot and keeper-bot-v2 are skipped because the
+  #     required `bot` / `bot-v2` jobs already cover them
+  #   - every Rust example crate (`cargo test --locked`) and a wasm32 release
+  #     build of each example contract
+  # Path-guarded: runs the work only when examples/, the SDKs, the registry the
+  # Rust examples depend on, the workspace manifests or this file change, and
+  # reports success otherwise. Not in `ci-required` yet, the same way `cli` was
+  # introduced; promoting it is a maintainer decision.
   # ───────────────────────────────────────────────────────────────────────────
   examples:
     name: Examples (advisory)
@@ -1225,37 +1281,48 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -qE '^(examples/|packages/sdk-ts/|rust-sdk/|scripts/check-example-tests\.js|\.github/workflows/ci\.yml)'; then
+          elif git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -qE '^(examples/|packages/sdk-ts/|rust-sdk/|contracts/keeper-registry/|Cargo\.(toml|lock)$|scripts/(check-example-tests\.js|test-examples\.sh)$|\.github/workflows/ci\.yml)'; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
           else
             echo "relevant=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # The example tests are `.ts` files run directly by `node --test`, which
+      # needs Node's built-in type stripping (22.18+/24).
       - uses: actions/setup-node@v7
         if: steps.changes.outputs.relevant == 'true'
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Every example declares a test command
         if: steps.changes.outputs.relevant == 'true'
         run: node scripts/check-example-tests.js
 
-      - name: batch-register - install
+      - name: Node examples - test and lint
         if: steps.changes.outputs.relevant == 'true'
-        working-directory: examples/batch-register
-        run: npm ci --no-audit --no-fund
+        run: bash scripts/test-examples.sh node
 
-      - name: batch-register - test (dry-runs every sample task list)
+      - name: Install Rust
         if: steps.changes.outputs.relevant == 'true'
-        working-directory: examples/batch-register
-        run: npm test
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
 
-      - name: batch-register - syntax check and lint
+      - name: Restore shared cargo cache
         if: steps.changes.outputs.relevant == 'true'
-        working-directory: examples/batch-register
-        run: |
-          node --check index.js
-          npm run lint
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-cargo-host-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-host-
+
+      - name: Rust examples - test and build wasm
+        if: steps.changes.outputs.relevant == 'true'
+        run: bash scripts/test-examples.sh rust
 
   ci-required:
     name: CI required checks

@@ -131,9 +131,10 @@ pub enum Observation {
     Discrepant(Discrepancy),
 }
 
-/// A ledger the source has reported two different ways.
+/// A ledger the source has reported two different ways for a contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discrepancy {
+    pub contract_id: String,
     pub ledger: u32,
     /// What was recorded when this ledger was first ingested.
     pub recorded: LedgerFingerprint,
@@ -173,11 +174,11 @@ impl Discrepancy {
             ),
         };
         format!(
-            "ledger {} reported inconsistently by the event source ({detail}). \
+            "contract {} ledger {} reported inconsistently by the event source ({detail}). \
              Stellar has deterministic finality, so this is an RPC-node view \
              problem rather than a chain reorganization. Ingestion has stopped \
              at the last consistent ledger; no stored event was modified.",
-            self.ledger
+            self.contract_id, self.ledger
         )
     }
 }
@@ -200,6 +201,7 @@ pub struct LoggingAlert;
 impl DiscrepancyAlert for LoggingAlert {
     fn raise(&self, discrepancy: &Discrepancy) {
         tracing::error!(
+            contract_id = %discrepancy.contract_id,
             ledger = discrepancy.ledger,
             recorded_events = discrepancy.recorded.event_count,
             observed_events = discrepancy.observed.event_count,
@@ -237,29 +239,37 @@ impl<A: DiscrepancyAlert> ReorgDetector<A> {
         Self { pool, alert }
     }
 
-    /// Compare `events` for `ledger` against what was recorded, recording the
-    /// fingerprint on first sight.
+    /// Compare `events` for `(contract_id, ledger)` against what was recorded,
+    /// recording the fingerprint on first sight.
     ///
     /// On a discrepancy the stored fingerprint is left **unchanged** and the
     /// alert is raised. Overwriting it would erase the evidence that the two
     /// views ever differed, which is the only thing that makes the incident
     /// investigable afterwards.
-    pub async fn observe(&self, ledger: u32, events: &[RawEvent]) -> Result<Observation> {
+    pub async fn observe(
+        &self,
+        contract_id: &str,
+        ledger: u32,
+        events: &[RawEvent],
+    ) -> Result<Observation> {
         let observed = fingerprint(ledger, events);
 
-        let existing =
-            sqlx::query("SELECT event_count, digest FROM ledger_fingerprints WHERE ledger = ?")
-                .bind(ledger)
-                .fetch_optional(&self.pool)
-                .await
-                .context("reading the recorded ledger fingerprint")?;
+        let existing = sqlx::query(
+            "SELECT event_count, digest FROM ledger_fingerprints WHERE contract_id = ? AND ledger = ?",
+        )
+        .bind(contract_id)
+        .bind(ledger)
+        .fetch_optional(&self.pool)
+        .await
+        .context("reading the recorded ledger fingerprint")?;
 
         let Some(row) = existing else {
             sqlx::query(
-                "INSERT INTO ledger_fingerprints (ledger, event_count, digest, first_seen_at)
-                 VALUES (?, ?, ?, ?)
-                 ON CONFLICT (ledger) DO NOTHING",
+                "INSERT INTO ledger_fingerprints (contract_id, ledger, event_count, digest, first_seen_at)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT (contract_id, ledger) DO NOTHING",
             )
+            .bind(contract_id)
             .bind(ledger)
             .bind(observed.event_count)
             .bind(observed.digest as i64)
@@ -288,6 +298,7 @@ impl<A: DiscrepancyAlert> ReorgDetector<A> {
         };
 
         let discrepancy = Discrepancy {
+            contract_id: contract_id.to_string(),
             ledger,
             recorded,
             observed,
@@ -297,14 +308,20 @@ impl<A: DiscrepancyAlert> ReorgDetector<A> {
         Ok(Observation::Discrepant(discrepancy))
     }
 
-    /// The fingerprint recorded for `ledger`, if any.
-    pub async fn recorded(&self, ledger: u32) -> Result<Option<LedgerFingerprint>> {
-        let row =
-            sqlx::query("SELECT event_count, digest FROM ledger_fingerprints WHERE ledger = ?")
-                .bind(ledger)
-                .fetch_optional(&self.pool)
-                .await
-                .context("reading the recorded ledger fingerprint")?;
+    /// The fingerprint recorded for `(contract_id, ledger)`, if any.
+    pub async fn recorded(
+        &self,
+        contract_id: &str,
+        ledger: u32,
+    ) -> Result<Option<LedgerFingerprint>> {
+        let row = sqlx::query(
+            "SELECT event_count, digest FROM ledger_fingerprints WHERE contract_id = ? AND ledger = ?",
+        )
+        .bind(contract_id)
+        .bind(ledger)
+        .fetch_optional(&self.pool)
+        .await
+        .context("reading the recorded ledger fingerprint")?;
 
         Ok(row.map(|row| LedgerFingerprint {
             ledger,
@@ -339,6 +356,9 @@ mod tests {
             values: vec![RawValue::Address(value.to_string())],
         }
     }
+
+    const CONTRACT_REGISTRY: &str = "CCKEEPERREGISTRY0000000000000000000000000000000000000001";
+    const CONTRACT_TREASURY: &str = "CCTREASURY000000000000000000000000000000000000000000000002";
 
     async fn detector() -> ReorgDetector<LoggingAlert> {
         let store = Store::connect("sqlite::memory:").await.expect("store");
@@ -389,11 +409,17 @@ mod tests {
         let detector = detector().await;
         let events = vec![event(10, "tx-a", 0, "GA")];
 
-        let observation = detector.observe(10, &events).await.expect("observe");
+        let observation = detector
+            .observe(CONTRACT_REGISTRY, 10, &events)
+            .await
+            .expect("observe");
 
         assert!(matches!(observation, Observation::FirstSight(_)));
         assert_eq!(
-            detector.recorded(10).await.expect("recorded"),
+            detector
+                .recorded(CONTRACT_REGISTRY, 10)
+                .await
+                .expect("recorded"),
             Some(fingerprint(10, &events))
         );
     }
@@ -404,8 +430,14 @@ mod tests {
         let detector = detector().await;
         let events = vec![event(10, "tx-a", 0, "GA")];
 
-        detector.observe(10, &events).await.expect("first");
-        let second = detector.observe(10, &events).await.expect("second");
+        detector
+            .observe(CONTRACT_REGISTRY, 10, &events)
+            .await
+            .expect("first");
+        let second = detector
+            .observe(CONTRACT_REGISTRY, 10, &events)
+            .await
+            .expect("second");
 
         assert!(matches!(second, Observation::Consistent(_)));
     }
@@ -417,17 +449,18 @@ mod tests {
         let detector = detector().await;
 
         detector
-            .observe(10, &[event(10, "tx-a", 0, "GA")])
+            .observe(CONTRACT_REGISTRY, 10, &[event(10, "tx-a", 0, "GA")])
             .await
             .expect("first");
         let second = detector
-            .observe(10, &[event(10, "tx-a", 0, "GB")])
+            .observe(CONTRACT_REGISTRY, 10, &[event(10, "tx-a", 0, "GB")])
             .await
             .expect("second");
 
         let Observation::Discrepant(discrepancy) = second else {
             panic!("expected a discrepancy, got {second:?}");
         };
+        assert_eq!(discrepancy.contract_id, CONTRACT_REGISTRY);
         assert_eq!(discrepancy.ledger, 10);
         assert_eq!(discrepancy.kind, DiscrepancyKind::ContentChanged);
     }
@@ -439,13 +472,14 @@ mod tests {
         let shrinking = detector().await;
         shrinking
             .observe(
+                CONTRACT_REGISTRY,
                 10,
                 &[event(10, "tx-a", 0, "GA"), event(10, "tx-b", 1, "GB")],
             )
             .await
             .expect("first");
         let observation = shrinking
-            .observe(10, &[event(10, "tx-a", 0, "GA")])
+            .observe(CONTRACT_REGISTRY, 10, &[event(10, "tx-a", 0, "GA")])
             .await
             .expect("second");
         assert!(matches!(
@@ -458,11 +492,12 @@ mod tests {
 
         let growing = detector().await;
         growing
-            .observe(10, &[event(10, "tx-a", 0, "GA")])
+            .observe(CONTRACT_REGISTRY, 10, &[event(10, "tx-a", 0, "GA")])
             .await
             .expect("first");
         let observation = growing
             .observe(
+                CONTRACT_REGISTRY,
                 10,
                 &[event(10, "tx-a", 0, "GA"), event(10, "tx-b", 1, "GB")],
             )
@@ -485,14 +520,20 @@ mod tests {
         let detector = detector().await;
         let original = vec![event(10, "tx-a", 0, "GA")];
 
-        detector.observe(10, &original).await.expect("first");
         detector
-            .observe(10, &[event(10, "tx-a", 0, "GB")])
+            .observe(CONTRACT_REGISTRY, 10, &original)
+            .await
+            .expect("first");
+        detector
+            .observe(CONTRACT_REGISTRY, 10, &[event(10, "tx-a", 0, "GB")])
             .await
             .expect("second");
 
         assert_eq!(
-            detector.recorded(10).await.expect("recorded"),
+            detector
+                .recorded(CONTRACT_REGISTRY, 10)
+                .await
+                .expect("recorded"),
             Some(fingerprint(10, &original)),
             "the first view must survive the disagreement"
         );
@@ -515,11 +556,11 @@ mod tests {
         let detector = ReorgDetector::with_alert(store.pool().clone(), alert.clone());
 
         detector
-            .observe(10, &[event(10, "tx-a", 0, "GA")])
+            .observe(CONTRACT_REGISTRY, 10, &[event(10, "tx-a", 0, "GA")])
             .await
             .expect("first");
         detector
-            .observe(10, &[event(10, "tx-a", 0, "GB")])
+            .observe(CONTRACT_REGISTRY, 10, &[event(10, "tx-a", 0, "GB")])
             .await
             .expect("second");
 
@@ -529,6 +570,7 @@ mod tests {
             1,
             "one alert per disagreement, not one per event"
         );
+        assert_eq!(raised[0].contract_id, CONTRACT_REGISTRY);
         assert_ne!(raised[0].recorded.digest, raised[0].observed.digest);
         assert!(raised[0].summary().contains("deterministic finality"));
         assert!(raised[0].summary().contains("no stored event was modified"));
@@ -539,25 +581,86 @@ mod tests {
         let detector = detector().await;
 
         detector
-            .observe(10, &[event(10, "tx-a", 0, "GA")])
+            .observe(CONTRACT_REGISTRY, 10, &[event(10, "tx-a", 0, "GA")])
             .await
             .expect("l10");
         detector
-            .observe(11, &[event(11, "tx-b", 0, "GB")])
+            .observe(CONTRACT_REGISTRY, 11, &[event(11, "tx-b", 0, "GB")])
             .await
             .expect("l11");
 
         // A disagreement about ledger 10 says nothing about ledger 11.
         let observation = detector
-            .observe(10, &[event(10, "tx-a", 0, "GZ")])
+            .observe(CONTRACT_REGISTRY, 10, &[event(10, "tx-a", 0, "GZ")])
             .await
             .expect("l10 again");
         assert!(matches!(observation, Observation::Discrepant(_)));
 
         let observation = detector
-            .observe(11, &[event(11, "tx-b", 0, "GB")])
+            .observe(CONTRACT_REGISTRY, 11, &[event(11, "tx-b", 0, "GB")])
             .await
             .expect("l11 again");
         assert!(matches!(observation, Observation::Consistent(_)));
+    }
+
+    #[tokio::test]
+    async fn contracts_are_scoped_independently_on_the_same_ledger() {
+        let detector = detector().await;
+        let registry_events = vec![event(10, "tx-reg", 0, "GA")];
+        let treasury_events = vec![event(10, "tx-trs", 0, "GB"), event(10, "tx-trs-2", 1, "GC")];
+
+        // Observing KeeperRegistry and Treasury events on the exact same ledger
+        // records distinct fingerprints without triggering a false discrepancy.
+        assert!(matches!(
+            detector
+                .observe(CONTRACT_REGISTRY, 10, &registry_events)
+                .await
+                .expect("registry first"),
+            Observation::FirstSight(_)
+        ));
+        assert!(matches!(
+            detector
+                .observe(CONTRACT_TREASURY, 10, &treasury_events)
+                .await
+                .expect("treasury first"),
+            Observation::FirstSight(_)
+        ));
+
+        // Re-observing both contracts on ledger 10 stays consistent.
+        assert!(matches!(
+            detector
+                .observe(CONTRACT_REGISTRY, 10, &registry_events)
+                .await
+                .expect("registry replay"),
+            Observation::Consistent(_)
+        ));
+        assert!(matches!(
+            detector
+                .observe(CONTRACT_TREASURY, 10, &treasury_events)
+                .await
+                .expect("treasury replay"),
+            Observation::Consistent(_)
+        ));
+
+        // Mutating Treasury's events on replay fires a discrepancy for Treasury only;
+        // KeeperRegistry remains consistent.
+        let treasury_mismatch = detector
+            .observe(CONTRACT_TREASURY, 10, &[event(10, "tx-trs", 0, "GZ")])
+            .await
+            .expect("treasury mismatch");
+        let Observation::Discrepant(discrepancy) = treasury_mismatch else {
+            panic!("expected Treasury discrepancy, got {treasury_mismatch:?}");
+        };
+        assert_eq!(discrepancy.contract_id, CONTRACT_TREASURY);
+        assert_eq!(discrepancy.ledger, 10);
+        assert_eq!(discrepancy.kind, DiscrepancyKind::EventsDisappeared);
+
+        assert!(matches!(
+            detector
+                .observe(CONTRACT_REGISTRY, 10, &registry_events)
+                .await
+                .expect("registry still consistent"),
+            Observation::Consistent(_)
+        ));
     }
 }

@@ -32,6 +32,47 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Verify support crate version pins
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import sys
+          import tomllib
+
+          root = pathlib.Path(".")
+          sdk = tomllib.loads((root / "rust-sdk/Cargo.toml").read_text())
+          checks = [
+              ("keeper-registry", "contracts/keeper-registry/Cargo.toml"),
+              ("treasury", "contracts/treasury/Cargo.toml"),
+          ]
+          failed = False
+          for dep_name, manifest in checks:
+              expected = tomllib.loads((root / manifest).read_text())["package"]["version"]
+              dep = sdk["dependencies"].get(dep_name)
+              pinned = dep.get("version") if isinstance(dep, dict) else None
+              if pinned != expected:
+                  print(
+                      f"::error::rust-sdk/Cargo.toml dependency '{dep_name}' is pinned to "
+                      f"{pinned!r}, expected {expected!r} to match {manifest}",
+                      file=sys.stderr,
+                  )
+                  failed = True
+          if failed:
+              sys.exit(1)
+          print("Support crate version pins match contracts/keeper-registry and contracts/treasury.")
+          PY
+
+      - name: Build SDK docs
+        env:
+          RUSTDOCFLAGS: "-Dwarnings"
+        run: cargo doc --no-deps --locked --package soroban-keeper-sdk
+
+      - name: Run SDK doc tests
+        env:
+          RUSTDOCFLAGS: "-Dwarnings"
+        run: cargo test --doc --locked --package soroban-keeper-sdk
+
       - name: Verify support packages
         run: |
           cargo publish --dry-run --locked --manifest-path contracts/treasury/Cargo.toml
@@ -70,6 +111,47 @@ jobs:
           ref: ${{ github.event.inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+
+      - name: Verify support crate version pins
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import sys
+          import tomllib
+
+          root = pathlib.Path(".")
+          sdk = tomllib.loads((root / "rust-sdk/Cargo.toml").read_text())
+          checks = [
+              ("keeper-registry", "contracts/keeper-registry/Cargo.toml"),
+              ("treasury", "contracts/treasury/Cargo.toml"),
+          ]
+          failed = False
+          for dep_name, manifest in checks:
+              expected = tomllib.loads((root / manifest).read_text())["package"]["version"]
+              dep = sdk["dependencies"].get(dep_name)
+              pinned = dep.get("version") if isinstance(dep, dict) else None
+              if pinned != expected:
+                  print(
+                      f"::error::rust-sdk/Cargo.toml dependency '{dep_name}' is pinned to "
+                      f"{pinned!r}, expected {expected!r} to match {manifest}",
+                      file=sys.stderr,
+                  )
+                  failed = True
+          if failed:
+              sys.exit(1)
+          print("Support crate version pins match contracts/keeper-registry and contracts/treasury.")
+          PY
+
+      - name: Build SDK docs
+        env:
+          RUSTDOCFLAGS: "-Dwarnings"
+        run: cargo doc --no-deps --locked --package soroban-keeper-sdk
+
+      - name: Run SDK doc tests
+        env:
+          RUSTDOCFLAGS: "-Dwarnings"
+        run: cargo test --doc --locked --package soroban-keeper-sdk
 
       - name: Verify tag matches crate version
         env:

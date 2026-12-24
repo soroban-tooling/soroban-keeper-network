@@ -16,17 +16,17 @@ fn test_detect_undercollateralized_and_liquidate() {
 
     // Borrower deposits 100 units of collateral @ $10/unit ($1000 collateral)
     // Borrows $600 debt with 150% minimum collateral ratio ($900 required collateral)
-    client.open_position(&borrower, &100, &600, &10, &15000).unwrap();
+    client.open_position(&borrower, &100, &600, &10, &15000);
 
     // Currently healthy: $1000 >= $900
     assert!(!client.is_liquidatable(&borrower));
 
     // Price drops to $8: collateral value becomes $800 < $900
-    client.update_price(&borrower, &8).unwrap();
+    client.update_price(&borrower, &8);
     assert!(client.is_liquidatable(&borrower));
 
     // Liquidator performs liquidation
-    let seized = client.liquidate(&liquidator, &borrower).unwrap();
+    let seized = client.liquidate(&liquidator, &borrower);
     assert_eq!(seized, 100);
 
     // Position is now liquidated
@@ -45,7 +45,7 @@ fn test_healthy_position_cannot_be_liquidated() {
     let borrower = Address::generate(&env);
     let liquidator = Address::generate(&env);
 
-    client.open_position(&borrower, &100, &500, &10, &15000).unwrap();
+    client.open_position(&borrower, &100, &500, &10, &15000);
     assert!(!client.is_liquidatable(&borrower));
 
     let res = client.try_liquidate(&liquidator, &borrower);

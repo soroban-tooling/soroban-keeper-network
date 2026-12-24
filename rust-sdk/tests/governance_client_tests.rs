@@ -91,9 +91,9 @@ fn test_governance_client_full_proposal_lifecycle_and_views() {
 
     // 2. Verify all views
     assert_eq!(s.client.version(), 1);
-    assert_eq!(s.client.admin().unwrap(), s.admin);
-    assert_eq!(s.client.kprs_token().unwrap(), s.token_id);
-    assert_eq!(s.client.registry().unwrap(), s.registry_id);
+    assert_eq!(s.client.admin().unwrap(), Some(s.admin.clone()));
+    assert_eq!(s.client.kprs_token().unwrap(), Some(s.token_id.clone()));
+    assert_eq!(s.client.registry().unwrap(), Some(s.registry_id.clone()));
 
     // 3. Voting power view reflects KPRS token balance
     let voter = Address::generate(&env);
@@ -199,4 +199,44 @@ fn test_governance_client_nonexistent_proposal_error_decoding() {
         decode_governance_error(&err),
         Some(GovernanceError::ProposalNotFound)
     );
+}
+
+#[test]
+fn decode_governance_error_covers_all_seventeen_variants() {
+    let variants = [
+        GovernanceError::AlreadyInitialized,
+        GovernanceError::NotInitialized,
+        GovernanceError::InsufficientProposerBalance,
+        GovernanceError::InvalidParameterValue,
+        GovernanceError::ProposalNotFound,
+        GovernanceError::VotingEnded,
+        GovernanceError::VotingStillActive,
+        GovernanceError::AlreadyVoted,
+        GovernanceError::QuorumNotMet,
+        GovernanceError::PassingThresholdNotMet,
+        GovernanceError::TimelockNotElapsed,
+        GovernanceError::ProposalAlreadyExecuted,
+        GovernanceError::ProposalNotQueued,
+        GovernanceError::RegistryCallFailed,
+        GovernanceError::Unauthorized,
+        GovernanceError::ArithmeticOverflow,
+        GovernanceError::InsufficientVotingPower,
+    ];
+    for variant in variants {
+        let err = soroban_keeper_sdk::ClientError::ContractError(format!(
+            "{:?}",
+            soroban_sdk::Error::from(variant)
+        ));
+        assert_eq!(
+            decode_governance_error(&err),
+            Some(variant),
+            "variant {variant:?}"
+        );
+    }
+
+    let unknown = soroban_keeper_sdk::ClientError::ContractError(format!(
+        "{:?}",
+        soroban_sdk::Error::from_contract_error(18)
+    ));
+    assert_eq!(decode_governance_error(&unknown), None);
 }

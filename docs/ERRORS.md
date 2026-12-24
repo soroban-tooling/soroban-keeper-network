@@ -85,6 +85,8 @@ Source: [`contracts/keeper-registry/src/errors.rs`](../contracts/keeper-registry
 | Code | Variant | Meaning | Returned by | Caller reaction |
 | ---: | --- | --- | --- | --- |
 | `40` | `ConditionNotMet` | The task's attached condition contract returned `false` or failed to evaluate. The task remains in its previous claimable state. | `claim_task` | Monitor the underlying condition (e.g., time window or oracle price) and retry `claim_task` once the condition is satisfied. |
+| `41` | `TooManyPendingCredits` | `execute_task` would exceed `MAX_PENDING_CREDITS` pending execution credits even after finalizing matured credits. | `execute_task` | Withdraw finalized rewards or resolve open disputes before executing additional tasks. |
+| `42` | `InvalidDestination` | `sweep_fees` or `slash` received the registry's own address or the reward token contract address as `treasury`. | `sweep_fees`, `slash` | Pass a valid external treasury or recipient address and resubmit. |
 
 ---
 
@@ -106,6 +108,7 @@ Source: [`contracts/treasury/src/errors.rs`](../contracts/treasury/src/errors.rs
 | `10` | `NoRewardsAvailable` | `withdraw` was called by a recipient with a zero withdrawable balance. | `withdraw` | Wait until `distribute` credits rewards to this recipient before calling `withdraw`. |
 | `11` | `ArithmeticOverflow` | A checked arithmetic operation would overflow or underflow during share summation, distribution, or balance crediting. | `add_recipient`, `update_recipient_shares`, `distribute` | Check recipient share totals and distribution amount bounds before retrying. |
 | `12` | `TooManyRecipients` | `add_recipient` would exceed `MAX_RECIPIENTS`. | `add_recipient` | Remove an existing recipient via `remove_recipient` before adding a new one. |
+| `13` | `NoUnallocatedBalance` | `distribute_balance` was called when the treasury holds no unallocated tokens available to distribute. | `distribute_balance` | Sweep fees or transfer tokens to the treasury before retrying `distribute_balance`. |
 
 ---
 
@@ -129,3 +132,38 @@ Source: [`contracts/governance/src/errors.rs`](../contracts/governance/src/error
 | `12` | `QuorumNotMet` | Total votes cast did not reach the required quorum basis points of total supply. | `evaluate_proposal`, `queue_proposal`, `execute_proposal` | Do not retry; the proposal failed quorum. |
 | `13` | `AlreadyExecuted` | `execute_proposal` was called on a proposal that has already been executed. | `execute_proposal` | Treat as already completed; do not retry. |
 | `14` | `TokenTransferFailed` | A governance token transfer or balance interaction failed during proposal lifecycle handling. | `create_proposal`, `execute_proposal` | Verify token contract state, balances, and approvals before retrying. |
+
+---
+
+## Condition Contracts (E25)
+
+### Oracle Deviation (`DeviationError`)
+
+Source: [`contracts/conditions/oracle-deviation/src/lib.rs`](../contracts/conditions/oracle-deviation/src/lib.rs)
+
+| Code | Variant | Meaning |
+| ---: | --- | --- |
+| `1` | `AlreadyInitialized` | Condition contract has already been initialized. |
+| `2` | `InvalidBasisPoints` | Configured deviation basis points are invalid. |
+| `3` | `InvalidMaxAge` | Configured maximum oracle price age is invalid. |
+| `4` | `PriceUnavailable` | Oracle did not return a usable price. |
+| `5` | `NotInitialized` | Condition contract has not been initialized. |
+
+### Price Threshold (`ConditionError`)
+
+Source: [`contracts/conditions/price-threshold/src/lib.rs`](../contracts/conditions/price-threshold/src/lib.rs)
+
+| Code | Variant | Meaning |
+| ---: | --- | --- |
+| `1` | `NotInitialized` | Condition contract has not been initialized. |
+| `2` | `OracleCallFailed` | Oracle call failed or returned invalid data. |
+| `3` | `StalePriceData` | Oracle price data exceeded its staleness threshold. |
+
+### Time Window (`ConditionError`)
+
+Source: [`contracts/conditions/time-window/src/lib.rs`](../contracts/conditions/time-window/src/lib.rs)
+
+| Code | Variant | Meaning |
+| ---: | --- | --- |
+| `1` | `AlreadyInitialized` | Condition contract has already been initialized (immutable config). |
+| `2` | `InvalidWindow` | `end` must be strictly greater than `start`. |

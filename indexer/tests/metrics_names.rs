@@ -88,6 +88,7 @@ fn catalogue_is_complete_and_uniquely_named() {
         "soroban_indexer_cache_hit_ratio",
         "soroban_indexer_rate_limit_rejections_total",
         "soroban_indexer_websocket_connections",
+        "soroban_indexer_websocket_rejections_total",
     ] {
         assert!(
             names.contains(required),

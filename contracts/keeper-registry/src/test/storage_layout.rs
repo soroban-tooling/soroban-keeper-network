@@ -184,6 +184,7 @@ fn every_registry_key_encodes_to_a_distinct_xdr_value() {
         DataKey::PendingReward(a.clone()).to_xdr(&env),
         DataKey::SlashHistory(a.clone()).to_xdr(&env),
         DataKey::ReputationFloor.to_xdr(&env),
+        DataKey::PendingAdmin.to_xdr(&env),
         // Separate enum, same contract's storage namespace.
         ReputationKey::Keeper(a.clone()).to_xdr(&env),
     ];
@@ -323,4 +324,104 @@ fn test_expired_slash_record_forecloses_appeal_refund() {
     // The appeal record is gone: neither raising nor resolving the appeal can
     // return the slashed stake to the keeper.
     let _ = s.registry.try_raise_slash_appeal(&keeper, &slash_id);
+}
+
+// ── Upgrade XDR compatibility snapshots (issue #1018) ──────────────────────
+
+#[test]
+fn upgrade_emits_event_before_wasm_swap() {
+    let admin_src = include_str!("../admin.rs");
+    let fn_start = admin_src
+        .find("pub fn upgrade(")
+        .expect("upgrade entry point present in admin.rs");
+    let body = &admin_src[fn_start..];
+    let emit_pos = body
+        .find("emit_upgraded(")
+        .expect("upgrade must emit Upgraded event");
+    let swap_pos = body
+        .find("update_current_contract_wasm(")
+        .expect("upgrade must call update_current_contract_wasm");
+    assert!(
+        emit_pos < swap_pos,
+        "emit_upgraded must run before update_current_contract_wasm"
+    );
+}
+
+#[test]
+fn core_storage_types_roundtrip_xdr_deterministically() {
+    use soroban_sdk::xdr::FromXdr;
+
+    use crate::{
+        reputation::ReputationRecord, types::SlashHistory, PendingCredit, Task, TaskStatus,
+        TaskType, UnbondRequest,
+    };
+
+    let env = Env::default();
+    let owner = Address::generate(&env);
+    let claimer = Address::generate(&env);
+    let verifier = Address::generate(&env);
+    let condition = Address::generate(&env);
+
+    let task = Task {
+        owner,
+        task_type: TaskType::Liquidation,
+        calldata: Bytes::from_slice(&env, b"payload"),
+        reward: 1_000_000,
+        deadline: 1_700_000_000,
+        ttl_ledgers: 100_000,
+        status: TaskStatus::Claimed,
+        claimer: Some(claimer),
+        claim_ledger: Some(42),
+        lock_ledgers: 120,
+        verifier: Some(verifier),
+        condition: Some(condition),
+    };
+    let task_xdr = task.clone().to_xdr(&env);
+    let task_decoded = Task::from_xdr(&env, &task_xdr).expect("Task XDR roundtrip");
+    assert_eq!(task_decoded, task);
+    assert_eq!(task_decoded.to_xdr(&env), task_xdr);
+
+    let credit = PendingCredit {
+        task_id: 7,
+        net_reward: 970_000,
+        unlock_ledger: 1_042,
+        disputed: true,
+    };
+    let credit_xdr = credit.clone().to_xdr(&env);
+    let credit_decoded =
+        PendingCredit::from_xdr(&env, &credit_xdr).expect("PendingCredit XDR roundtrip");
+    assert_eq!(credit_decoded, credit);
+    assert_eq!(credit_decoded.to_xdr(&env), credit_xdr);
+
+    let unbond = UnbondRequest {
+        amount: 250_000,
+        unlock_ledger: 2_000,
+    };
+    let unbond_xdr = unbond.clone().to_xdr(&env);
+    let unbond_decoded =
+        UnbondRequest::from_xdr(&env, &unbond_xdr).expect("UnbondRequest XDR roundtrip");
+    assert_eq!(unbond_decoded, unbond);
+    assert_eq!(unbond_decoded.to_xdr(&env), unbond_xdr);
+
+    let slash_history = SlashHistory {
+        count: 2,
+        total_slashed: 125_000,
+    };
+    let slash_history_xdr = slash_history.clone().to_xdr(&env);
+    let slash_history_decoded =
+        SlashHistory::from_xdr(&env, &slash_history_xdr).expect("SlashHistory XDR roundtrip");
+    assert_eq!(slash_history_decoded, slash_history);
+    assert_eq!(slash_history_decoded.to_xdr(&env), slash_history_xdr);
+
+    let reputation = ReputationRecord {
+        successes: 9,
+        missed_claims: 1,
+        score_bps: 9_000,
+        last_updated_ledger: 500,
+    };
+    let reputation_xdr = reputation.clone().to_xdr(&env);
+    let reputation_decoded =
+        ReputationRecord::from_xdr(&env, &reputation_xdr).expect("ReputationRecord XDR roundtrip");
+    assert_eq!(reputation_decoded, reputation);
+    assert_eq!(reputation_decoded.to_xdr(&env), reputation_xdr);
 }
