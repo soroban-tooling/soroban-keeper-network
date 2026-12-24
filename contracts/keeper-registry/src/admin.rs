@@ -164,16 +164,55 @@ impl KeeperRegistry {
     // Hands the admin role to a new address. Both the current admin and the
     // incoming admin must authorize, so the role can never be transferred to an
     // address that has not consented to take it (no accidental lock-out).
+    //
+    // DEPRECATED in favor of two-step transfer (propose_admin + accept_admin).
+    // This function still works exactly as before for backward compatibility,
+    // but new code should use the two-step flow for better multi-sig safety.
 
     pub fn transfer_admin(e: Env, admin: Address, new_admin: Address) -> Result<(), KeeperError> {
         require_admin(&e, &admin)?;
         new_admin.require_auth();
         bump_instance(&e);
+        
+        // Clear any stale pending proposal so it cannot be accepted later
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+        
         e.storage().instance().set(&DataKey::Admin, &new_admin);
         emit_admin_transferred(&e, &admin, &new_admin);
         Ok(())
     }
 
+    // ── propose_admin ─────────────────────────────────────────────────────────
+    //
+    // Two-step admin transfer (issue #1005): current admin proposes a new admin.
+    // The new admin must then call accept_admin to complete the transfer.
+    // This prevents accidents in multi-sig wallets and DAO governance migrations.
+
+    pub fn propose_admin(e: Env, admin: Address, pending_admin: Address) -> Result<(), KeeperError> {
+        require_admin(&e, &admin)?;
+        bump_instance(&e);
+        e.storage().instance().set(&DataKey::PendingAdmin, &pending_admin);
+        emit_admin_propose_pending(&e, &admin, &pending_admin);
+        Ok(())
+    }
+
+    // ── accept_admin ──────────────────────────────────────────────────────────
+    //
+    // Second step of two-step transfer: the pending admin accepts and becomes
+    // the new admin. Requires the pending admin's own authorization.
+    // If no pending admin is set or the caller doesn't match, returns NoPendingAdmin.
+
+    pub fn accept_admin(e: Env, pending_admin: Address) -> Result<(), KeeperError> {
+        let stored_pending: Option<Address> = e.storage().instance().get(&DataKey::PendingAdmin);
+        let expected = stored_pending.ok_or(KeeperError::NoPendingAdmin)?;
+        
+        if pending_admin != expected {
+            return Err(KeeperError::NoPendingAdmin);
+        }
+        
+        pending_admin.require_auth();
+        bump_instance(&e);
+        
     // ── two-step admin transfer ───────────────────────────────────────────────
     //
     // A DAO or multisig cannot always gather the current and incoming admin's
@@ -210,6 +249,10 @@ impl KeeperRegistry {
             .instance()
             .get(&DataKey::Admin)
             .ok_or(KeeperError::NotInitialized)?;
+        
+        e.storage().instance().set(&DataKey::Admin, &pending_admin);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+        
         bump_instance(&e);
         e.storage().instance().set(&DataKey::Admin, &pending_admin);
         e.storage().instance().remove(&DataKey::PendingAdmin);
@@ -217,6 +260,16 @@ impl KeeperRegistry {
         Ok(())
     }
 
+    // ── cancel_admin_transfer ─────────────────────────────────────────────────
+    //
+    // Current admin can cancel a pending admin transfer before it's accepted.
+    // Clears the PendingAdmin entry.
+
+    pub fn cancel_admin_transfer(e: Env, admin: Address) -> Result<(), KeeperError> {
+        require_admin(&e, &admin)?;
+        bump_instance(&e);
+        e.storage().instance().remove(&DataKey::PendingAdmin);
+        emit_admin_transfer_cancelled(&e, &admin);
     pub fn cancel_admin_transfer(e: Env, admin: Address) -> Result<(), KeeperError> {
         require_admin(&e, &admin)?;
         let pending: Option<Address> = e.storage().instance().get(&DataKey::PendingAdmin);

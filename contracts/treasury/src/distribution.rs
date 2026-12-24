@@ -1,6 +1,6 @@
 //! Distribution and withdrawal — the treasury's fund-moving entry points.
 
-use soroban_sdk::{contractimpl, Address, Env, Vec};
+use soroban_sdk::{contractimpl, Address, Env, U256, Vec};
 
 use crate::constants::*;
 use crate::errors::TreasuryError;
@@ -44,6 +44,11 @@ impl Treasury {
             return Err(TreasuryError::NoRecipients);
         }
 
+        // Validate inputs before computation (issue #1015)
+        if amount < 0 || total_shares <= 0 {
+            return Err(TreasuryError::InvalidAmount);
+        }
+
         bump_instance(&e);
 
         // Effect before interaction: recipient balances (and the lifetime
@@ -52,15 +57,29 @@ impl Treasury {
         // where funds moved but no recipient was credited.
         let mut credited_total: i128 = 0;
         let mut breakdown: Vec<(Address, i128)> = Vec::new(&e);
+        
+        // Use U256 for overflow-safe multiplication (issue #1015)
+        let amount_u256 = U256::from_u128(amount as u128);
+        let total_shares_u256 = U256::from_u128(total_shares as u128);
+        
         for recipient in list.iter() {
             let shares = recipient_shares(&e, &recipient) as i128;
             if shares == 0 {
                 continue;
             }
-            let share_amount = amount
-                .checked_mul(shares)
-                .ok_or(TreasuryError::ArithmeticOverflow)?
-                / total_shares;
+            
+            // Compute (amount * shares) / total_shares using U256 to prevent overflow
+            let shares_u256 = U256::from_u128(shares as u128);
+            let product = amount_u256.checked_mul(&shares_u256)
+                .ok_or(TreasuryError::ArithmeticOverflow)?;
+            let share_amount_u256 = product.checked_div(&total_shares_u256)
+                .ok_or(TreasuryError::ArithmeticOverflow)?;
+            
+            // Convert back to i128 with checked conversion
+            // Since shares <= total_shares, result never exceeds amount
+            let share_amount: i128 = share_amount_u256.try_into()
+                .map_err(|_| TreasuryError::ArithmeticOverflow)?;
+            
             // Every registered recipient appears in the breakdown, including
             // one whose floor-rounded share is zero, so the summary event is a
             // complete record of how this call's split was applied.

@@ -281,6 +281,19 @@ pub fn emit_reputation_floor_updated(e: &Env, old_floor_bps: u32, new_floor_bps:
     );
 }
 
+// ─── E08 — Admin Transfer (issue #1005) ────────────────────────────────
+
+pub fn emit_admin_propose_pending(e: &Env, admin: &Address, pending: &Address) {
+    e.events().publish(
+        (symbol_short!("admin"), symbol_short!("prop")),
+        (admin.clone(), pending.clone()),
+    );
+}
+
+pub fn emit_admin_transfer_cancelled(e: &Env, admin: &Address) {
+    e.events().publish(
+        (symbol_short!("admin"), symbol_short!("cancel")),
+        (admin.clone(),),
 // ─── E11 — Oracle Integration ──────────────────────────────────────────
 // Oracle-backed task condition events go here.
 
