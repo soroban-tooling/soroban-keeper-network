@@ -52,6 +52,34 @@ fn test_distribute_only_pulls_what_it_credits() {
     assert_eq!(s.treasury.recipient_balance(&r1), 3i128);
 }
 
+/// Issue #737: each recipient's share is floor-rounded, and the unallocated
+/// remainder is never pulled from the caller. With three equal recipients and
+/// 10 stroops, each gets 3, 9 are collected, and 1 stays with the caller
+/// rather than being stranded in the treasury.
+#[test]
+fn test_distribute_floor_rounding_leaves_dust_with_the_caller() {
+    let s = setup();
+    let mut recipients = soroban_sdk::Vec::new(&s.env);
+    for _ in 0..3 {
+        recipients.push_back(Address::generate(&s.env));
+    }
+    for recipient in recipients.iter() {
+        s.treasury.add_recipient(&s.admin, &recipient, &1u32);
+    }
+
+    let token = token::Client::new(&s.env, &s.token_id);
+    let caller_before = token.balance(&s.admin);
+
+    s.treasury.distribute(&s.admin, &10i128);
+
+    for recipient in recipients.iter() {
+        assert_eq!(s.treasury.recipient_balance(&recipient), 3i128);
+    }
+    assert_eq!(s.treasury.total_distributed(), 9i128);
+    assert_eq!(token.balance(&s.admin), caller_before - 9i128);
+    assert_eq!(token.balance(&s.treasury.address), 9i128);
+}
+
 #[test]
 fn test_distribute_rejects_non_positive_amount() {
     let s = setup();
@@ -159,4 +187,43 @@ fn test_distribute_emits_event_per_recipient() {
 
     // One `Distributed` event per credited recipient, at minimum.
     assert!(s.env.events().all().len() >= 2);
+}
+
+#[test]
+fn test_distribute_balance_allocates_direct_transfers_without_double_credit() {
+    let s = setup();
+    let r1 = Address::generate(&s.env);
+    let r2 = Address::generate(&s.env);
+    s.treasury.add_recipient(&s.admin, &r1, &1u32);
+    s.treasury.add_recipient(&s.admin, &r2, &1u32);
+
+    // No unallocated balance initially.
+    assert_eq!(
+        s.treasury.try_distribute_balance(&s.admin),
+        Err(Ok(TreasuryError::NoUnallocatedBalance))
+    );
+
+    // Direct push transfer to treasury contract address.
+    let token = token::Client::new(&s.env, &s.token_id);
+    token.transfer(&s.admin, &s.treasury.address, &1_000_000i128);
+    assert_eq!(s.treasury.unallocated_balance(), 1_000_000i128);
+
+    let credited = s.treasury.distribute_balance(&s.admin);
+    assert_eq!(credited, 1_000_000i128);
+    assert_eq!(s.treasury.recipient_balance(&r1), 500_000i128);
+    assert_eq!(s.treasury.recipient_balance(&r2), 500_000i128);
+    assert_eq!(s.treasury.total_unwithdrawn(), 1_000_000i128);
+    assert_eq!(s.treasury.unallocated_balance(), 0i128);
+
+    // Repeating distribute_balance must not double-credit already-allocated balances.
+    assert_eq!(
+        s.treasury.try_distribute_balance(&s.admin),
+        Err(Ok(TreasuryError::NoUnallocatedBalance))
+    );
+    assert_eq!(s.treasury.recipient_balance(&r1), 500_000i128);
+    assert_eq!(s.treasury.recipient_balance(&r2), 500_000i128);
+
+    assert_eq!(s.treasury.withdraw(&r1), 500_000i128);
+    assert_eq!(s.treasury.total_unwithdrawn(), 500_000i128);
+    assert_eq!(s.treasury.unallocated_balance(), 0i128);
 }

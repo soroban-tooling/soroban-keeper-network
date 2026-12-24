@@ -1,8 +1,7 @@
 //! A seeded API server for the load test (issue 0242).
 //!
-//! `indexer/loadtest/run.mjs` needs something to point at, and the service
-//! loop that will serve the API in production has not landed yet. Rather than
-//! having the load test measure a stub — which would measure the stub — this
+//! `indexer/loadtest/run.mjs` needs something to point at. A load test should
+//! not measure a stub, and it should not wait on a live RPC either, so this
 //! boots the **real** router over the **real** store, seeded with a realistic
 //! event history, and holds it open.
 //!
@@ -96,17 +95,18 @@ async fn serve_seeded_api_for_loadtest() {
     }
 
     let app = router(
-        ApiState {
+        ApiState::new(
             ingestor,
             // The TTL under test. Set LOADTEST_CACHE_TTL_SECS=0 to measure the
             // uncached path for comparison.
-            caches: AggregateCaches::from_secs(env_or("LOADTEST_CACHE_TTL_SECS", 10)),
-            progress: keeper_indexer::IngestionProgress::new(),
-            max_healthy_lag_ledgers: 60,
-        },
+            AggregateCaches::from_secs(env_or("LOADTEST_CACHE_TTL_SECS", 10)),
+            keeper_indexer::IngestionProgress::new(),
+            60,
+        ),
         // A load test measures the server itself, not its rate limiter.
         u32::MAX,
         u32::MAX,
+        &[],
     );
 
     let listener = TcpListener::bind(("127.0.0.1", port as u16))

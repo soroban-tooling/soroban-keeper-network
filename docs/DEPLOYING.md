@@ -3,6 +3,8 @@
 A step-by-step guide to deploy the `KeeperRegistry` to Stellar testnet and run a
 keeper bot against it.
 
+> Mainnet deployment is gated by the evidence-backed [mainnet readiness checklist](./MAINNET_READINESS.md). An incomplete checklist is a no-go decision.
+
 ## Prerequisites
 
 - Rust with the `wasm32-unknown-unknown` target:
@@ -28,7 +30,42 @@ stellar keys generate deployer --network testnet
 stellar keys fund deployer --network testnet
 ```
 
-## 3. Deploy
+## 3. Deploy and Initialize with `skn deploy` (Recommended)
+
+The `skn` CLI (`packages/cli`) uploads WASM, deploys, initializes, and writes
+the deployed contract IDs directly to your selected profile in
+`~/.config/skn/skn.config.json`. It prints every initialization parameter for
+confirmation before submitting and refuses mainnet deployments without
+`--confirm-mainnet`.
+
+```bash
+# Initialize default profiles (testnet, futurenet, mainnet) if you have not yet:
+skn config init
+
+# Deploy and initialize KeeperRegistry on testnet (saves contractId to profile):
+skn deploy registry \
+  --wasm target/wasm32-unknown-unknown/release/keeper_registry.wasm \
+  --identity deployer \
+  --profile testnet \
+  --fee-bps 300
+
+# Deploy and initialize Treasury on testnet (saves treasuryContractId to profile):
+skn deploy treasury \
+  --wasm target/wasm32-unknown-unknown/release/keeper_treasury.wasm \
+  --identity deployer \
+  --profile testnet
+
+# Or deploy and initialize both in one step:
+skn deploy all \
+  --registry-wasm target/wasm32-unknown-unknown/release/keeper_registry.wasm \
+  --treasury-wasm target/wasm32-unknown-unknown/release/keeper_treasury.wasm \
+  --identity deployer \
+  --profile testnet
+```
+
+For mainnet, pass `--network mainnet --confirm-mainnet` explicitly.
+
+## 4. Deploy and Initialize Manually with `stellar` CLI
 
 ```bash
 stellar contract deploy \
@@ -39,8 +76,6 @@ stellar contract deploy \
 ```
 
 > The repo also ships `scripts/deploy.sh` which wraps these steps.
-
-## 4. Initialize
 
 Pick a reward token — on testnet you can use the native XLM SAC address from
 `stellar contract id asset --asset native --network testnet`.
@@ -114,6 +149,133 @@ cd /path/to/soroban-keeper-network/examples/keeper-bot
 
 This setup ensures that even if one run fails, the next minute's run will try
 again, providing resilience without requiring a long-lived process.
+
+## Reproducing a release hash locally
+
+The release WASMs are **reproducible** — the GitHub release includes a
+consolidated `SHA256SUMS.txt` that you can verify by building every contract
+locally from the same tagged commit. This proves that the published binaries
+correspond to the tagged source code and have not been altered.
+
+### Prerequisites
+
+- Rust toolchain from `rust-toolchain.toml` (currently `stable`) with the
+  `wasm32-unknown-unknown` target
+- binaryen `version_119` / `wasm-opt` (pinned in `.tool-versions`)
+- git
+
+### Steps
+
+1. **Check out the release tag:**
+
+   ```bash
+   git checkout v0.2.0  # Replace with the version you want to verify
+   ```
+
+2. **Install the pinned Rust toolchain:**
+
+   ```bash
+   rustup update
+   rustup target add wasm32-unknown-unknown
+   ```
+
+   The channel and target are read from `rust-toolchain.toml` automatically by
+   `rustup` and `cargo`.
+
+3. **Install wasm-opt (binaryen):**
+
+   ```bash
+   VERSION=$(grep '^binaryen ' .tool-versions | cut -d' ' -f2)
+   curl -sSL "https://github.com/WebAssembly/binaryen/releases/download/${VERSION}/binaryen-${VERSION}-x86_64-linux.tar.gz" \
+     | tar -xz
+   export PATH="$PWD/binaryen-${VERSION}/bin:$PATH"
+   ```
+
+4. **Build and optimize the contracts:**
+
+   The helper script builds and optimizes every production contract:
+
+   ```bash
+   ./scripts/optimize.sh
+   ```
+
+   The default package set covers `keeper-registry`, `keeper-treasury`,
+   `keeper-governance`, `governance-token`, `keeper-oracle-client`,
+   `oracle-deviation-condition`, and `time-window-condition`. Pass package
+   names to reproduce a subset, for example:
+
+   ```bash
+   ./scripts/optimize.sh keeper-registry
+   ```
+
+   To reproduce the release artifacts exactly as the workflow assembles them,
+   use the manual equivalent:
+
+   ```bash
+   mkdir -p dist
+   for entry in \
+     keeper-registry:keeper_registry \
+     keeper-treasury:keeper_treasury \
+     keeper-governance:keeper_governance \
+     governance-token:governance_token \
+     keeper-oracle-client:oracle_client \
+     oracle-deviation-condition:oracle_deviation_condition \
+     time-window-condition:time_window_condition
+   do
+     package="${entry%%:*}"
+     lib="${entry##*:}"
+     cargo build --locked --release \
+       --target wasm32-unknown-unknown \
+       --package "$package"
+     RAW="target/wasm32-unknown-unknown/release/${lib}.wasm"
+     wasm-opt -Oz --strip-debug \
+       --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
+       "$RAW" -o "dist/${lib}.optimized.wasm"
+     cp "$RAW" "dist/${lib}.wasm"
+   done
+   (cd dist && sha256sum ./*.wasm > SHA256SUMS.txt && cat SHA256SUMS.txt)
+   ```
+
+5. **Compute and compare the sha256 hashes:**
+
+   ```bash
+   sha256sum dist/*.wasm
+   ```
+
+   Compare every line with the `SHA256SUMS.txt` published on the GitHub
+   release page; they must match exactly. You can also download the release
+   `SHA256SUMS.txt` into `dist/` and run:
+
+   ```bash
+   (cd dist && sha256sum -c SHA256SUMS.txt)
+   ```
+
+### If the hash doesn't match
+
+This could indicate:
+
+- Wrong Rust toolchain — confirm the `rust-toolchain.toml` channel with `rustup show`
+- Wrong wasm-opt version — verify binaryen `version_119` (`wasm-opt --version`)
+- Dirty working tree — any uncommitted changes will change the binary
+- Different checkout path — `RUSTFLAGS` suppresses absolute paths, see below
+- Different OS/architecture — reproducibility is verified on **ubuntu-24.04 x86_64**
+
+### Troubleshooting with binary diffs
+
+If the hashes differ, install `wasm2wat` (which ships with binaryen) and look at
+the textual diff. Repeat this for each contract by replacing
+`<lib>.optimized.wasm` with the artifact name from `SHA256SUMS.txt`:
+
+```bash
+# Install wasm2wat (comes with binaryen)
+wasm2wat dist/<lib>.optimized.wasm > a.wat
+# Download the published WASM from the GitHub release and compare
+wasm2wat <lib>.optimized.wasm > b.wat
+diff a.wat b.wat
+```
+
+Please include the diff and your environment details in a GitHub issue if you
+believe the build is not reproducible.
 
 ## Verifying a deployment
 

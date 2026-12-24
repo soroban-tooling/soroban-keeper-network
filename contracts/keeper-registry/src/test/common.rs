@@ -69,6 +69,17 @@ pub(crate) fn setup_long_lived() -> TestSetup {
     setup_in(env)
 }
 
+/// Same as [`setup`], but raises the host's `max_entry_ttl` cap. Tests that
+/// need one persistent entry to expire while keeping the shared *instance*
+/// alive first extend the instance TTL with `testutils` up to this higher cap;
+/// the default 100_000-ledger cap would otherwise age both out together and
+/// mask which entry actually archived.
+pub(crate) fn setup_with_ttl_cap(max_entry_ttl: u32) -> TestSetup {
+    let env = Env::default();
+    env.ledger().with_mut(|li| li.max_entry_ttl = max_entry_ttl);
+    setup_in(env)
+}
+
 // The transmutes below intentionally re-bind the env/client to a 'static
 // lifetime — the standard Soroban test-harness pattern for a shared Setup.
 #[allow(clippy::useless_transmute, clippy::missing_transmute_annotations)]
@@ -113,6 +124,7 @@ pub(crate) fn register_reward_task(s: &TestSetup, reward: i128) -> u64 {
         &DEFAULT_TTL_LEDGERS,
         &120u32,
         &None,
+        &None,
     )
 }
 
@@ -148,6 +160,7 @@ pub(crate) fn claim_with_lock(s: &TestSetup, keeper: &Address, lock_ledgers: u32
         &deadline,
         &DEFAULT_TTL_LEDGERS,
         &lock_ledgers,
+        &None,
         &None,
     );
     s.registry.claim_task(keeper, &id);

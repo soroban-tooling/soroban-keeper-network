@@ -45,24 +45,35 @@ problems at once and exits, rather than failing later inside the ingest loop.
 | `INDEXER_BACKFILL_PAGE_SIZE` | no | `200` | Ledgers per page during backfill |
 | `INDEXER_RATE_LIMIT_PER_SECOND` | no | `20` | Sustained API requests per second allowed per client |
 | `INDEXER_RATE_LIMIT_BURST` | no | `40` | API request burst allowed per client |
+| `INDEXER_CORS_ORIGINS` | no | unset | Comma-separated browser origins allowed for CORS (e.g. `https://dashboard.example.org`); no origins are allowed by default and wildcards are rejected |
 | `INDEXER_MAX_HEALTHY_LAG_LEDGERS` | no | `60` | Ingestion lag, in ledgers, beyond which the health check reports unhealthy |
 | `INDEXER_SHUTDOWN_DRAIN_SECS` | no | `30` | Max seconds a SIGINT/SIGTERM shutdown waits for an in-flight ingestion pass to finish and checkpoint before exiting anyway |
 | `INDEXER_LOG` | no | `info` | `tracing` filter directive |
+| `INDEXER_LOG_FORMAT` | no | `human` | `human` (default, readable) or `json` (one flat JSON object per line) |
+| `INDEXER_OTLP_ENDPOINT` | no | unset | OTLP/HTTP collector URL for span export, for example `http://collector:4318` |
 
 `INDEXER_START_LEDGER` should be the contract's deployment ledger. On a
 network where that is not known exactly, any ledger at or before the
 `initialize` call works: ingestion is idempotent, so starting early costs
 extra scanning rather than correctness.
 
-## Shutdown
+### Trace export
 
-On SIGINT (ctrl-c) or SIGTERM (what a container orchestrator sends on a
-normal stop or restart), the indexer stops starting new ingestion passes
-and, if one is already in flight, lets it finish and checkpoint before
-exiting — bounded by `INDEXER_SHUTDOWN_DRAIN_SECS`, so a stuck pass cannot
-block shutdown indefinitely. If that bound is hit, the process exits anyway;
-the next start resumes cleanly from the last checkpoint, since ingestion is
-idempotent.
+Set `INDEXER_OTLP_ENDPOINT` to an OTLP over HTTP collector URL to export spans:
+
+```bash
+export INDEXER_OTLP_ENDPOINT=http://collector.example.org:4318
+```
+
+Export is off by default. When the variable is unset, no exporter, tracer
+provider or batch worker is constructed, and the subscriber installs only the
+formatting layer. A set but blank value is reported as a configuration error at
+startup. The endpoint must use `http://` or `https://`.
+
+`INDEXER_LOG` filters both the formatting layer and the export layer, so a
+narrow directive such as `keeper_indexer=info` bounds span volume on a busy
+deployment. Spans are batched and the provider is shut down after the service
+stops, so pending spans are flushed before exit.
 
 ## Running
 
@@ -75,28 +86,115 @@ export INDEXER_START_LEDGER=1000
 cargo run -p keeper-indexer
 ```
 
+That one process does everything: it backfills from the checkpoint (or
+`INDEXER_START_LEDGER` on a fresh database), keeps polling once caught up, and
+serves the API on `INDEXER_BIND_ADDRESS`:
+
+- REST under `/v1` (`/v1/health`, `/v1/tasks/{id}`, `/v1/events`, ...), described
+  by `openapi.yaml`.
+- A live WebSocket feed at `/v1/stream`.
+- Prometheus metrics at `/metrics`, served on the same listener.
+
+### Logging
+
+`INDEXER_LOG_FORMAT=human` is the default and keeps the readable output the
+indexer has always produced. Set `INDEXER_LOG_FORMAT=json` for log pipelines:
+each line is one JSON object with root-level `timestamp` (RFC 3339), `level`,
+`message` and any structured fields known at that point (`component`,
+`request_id`, `route`, `status`, `ledger_range`, `event_count`,
+`duration_seconds`, `error`). `INDEXER_LOG` still selects what is logged; the
+format only changes how it is rendered. An unknown value is reported with the
+other configuration problems at startup instead of silently falling back.
+
+### Metrics
+
+`GET /metrics` returns Prometheus text format on the API listener, so only one
+port needs to be exposed. It is subject to the same per-client rate limit as
+the REST API. Keep `INDEXER_BIND_ADDRESS` private or put the endpoint behind an
+authenticated proxy: the values are operational counts and bounded labels, not
+secrets, but they still describe your deployment.
+
+| Metric | Type | Labels | Meaning |
+| --- | --- | --- | --- |
+| `soroban_indexer_ingestion_lag_ledgers` | gauge | none | Head ledger minus last ingested ledger; `0` before the first observation |
+| `soroban_indexer_events_ingested_total` | counter | `event_type` | Newly stored events by contract event name |
+| `soroban_indexer_api_requests_total` | counter | `route`, `status` | Responses by normalised route template and status class (`2xx`, `4xx`, ...) |
+| `soroban_indexer_api_request_duration_seconds` | histogram | `route` | Response latency buckets, sum and count |
+| `soroban_indexer_cache_hit_ratio` | gauge | none | Leaderboard cache hits divided by lookups; `0` before any lookup |
+| `soroban_indexer_rate_limit_rejections_total` | counter | none | Responses rejected with 429 |
+| `soroban_indexer_websocket_connections` | gauge | none | Open WebSocket subscriptions |
+| `soroban_indexer_websocket_rejections_total` | counter | `reason` | WebSocket upgrade requests rejected, by reason |
+
+Route labels come from the router's matched template. Unmatched paths are
+collapsed by replacing long identifier-like segments, so a caller cannot create
+a new time series with an arbitrary URL. No metric label contains a raw path,
+secret, full URL or signing key.
+
+### Startup, in order
+
+1. Configuration is validated. Every problem is reported at once, and the
+   process exits with status `2`.
+2. The RPC endpoint is health-checked, so a wrong `INDEXER_RPC_URL` stops the
+   boot instead of failing the first poll.
+3. The SQLite database is opened and migrations are applied.
+4. The API address is bound. A port that is already taken fails here, before
+   anything is ingested.
+5. Ingestion and the HTTP server start together.
+
+### Shutdown and failures
+
+Ingestion and the HTTP server are supervised as one unit (`src/service.rs`).
+
+- **SIGINT (ctrl-c) or SIGTERM** (what a container orchestrator sends on a
+  normal stop or restart) starts a graceful shutdown. Ingestion stops starting
+  new passes and lets the one in flight finish and checkpoint. The HTTP server
+  stops accepting connections and lets in-flight requests finish. The process
+  exits `0`. Both are bounded by `INDEXER_SHUTDOWN_DRAIN_SECS` (default 30), so
+  a stuck pass or an open WebSocket subscription cannot block shutdown
+  indefinitely. If the bound is hit, the process exits anyway and the next
+  start resumes from the last checkpoint, since ingestion is idempotent.
+- **If either half fails**, the other is stopped and the process exits
+  non-zero with the error in the log. That covers an RPC error, a ledger the
+  source later reports differently (see `src/reorg.rs`), and the HTTP server
+  dying. A process manager (systemd, Kubernetes) should restart it, and it
+  resumes from the checkpoint. It never keeps serving a database that nothing is
+  feeding.
+
+## Storage
+
+SQLite, through `sqlx`, is the only storage path. The schema is the
+migrations in `indexer/migrations/`, applied automatically on start. There is no
+PostgreSQL support; an earlier `tokio-postgres` schema and ingest path was
+removed so there is only one schema to build against.
+
 ## Tests
 
 ```bash
 cargo test -p keeper-indexer
 ```
 
-Tests run against an in-memory SQLite database and a fixture event source, so
-no RPC endpoint or external database is needed.
+Tests run against in-memory SQLite and a fixture event source, so no RPC
+endpoint or external database is needed. `tests/service_process.rs` goes
+further: it starts the real `keeper-indexer` binary against a mock Soroban RPC,
+checks ingested events through the REST and WebSocket routes, checks that
+SIGTERM shuts it down cleanly, and checks that an ingestion failure takes the
+whole process down.
 
 ## Event coverage
 
-All fifteen events the contract emits are ingested with their exact payload
+All sixteen parseable registry events are ingested with their exact payload
 fields, in the order `contracts/keeper-registry/src/events.rs` publishes them:
 
-`TaskRegistered`, `TaskClaimed`, `TaskExecuted`, `TaskExpired`,
+`TaskRegistered`, `ConditionNotMet`, `TaskClaimed`, `TaskExecuted`, `TaskExpired`,
 `TaskCancelled`, `RewardIncreased`, `DeadlineExtended`, `RewardsWithdrawn`,
 `Paused`, `FeeUpdated`, `AdminTransferred`, `MinRewardUpdated`, `FeesSwept`,
 `Initialized`, `Upgraded`.
 
 Fields the events do not carry are not reconstructed. `TaskClaimed` has no
 reward, so a consumer needing the claim and the reward together joins against
-the task's `TaskRegistered` event rather than reading an invented value.
+the task's `TaskRegistered` event rather than reading an invented value. The
+registration payload's optional `condition` is `null` for historical four-field
+events, and each `ConditionNotMet` carries exactly `(task_id, condition)`.
 
 ## Caching
 

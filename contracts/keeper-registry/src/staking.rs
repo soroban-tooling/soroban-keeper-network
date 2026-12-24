@@ -93,12 +93,16 @@ impl KeeperRegistry {
         let remaining = current_stake
             .checked_sub(amount)
             .ok_or(KeeperError::ArithmeticOverflow)?;
-        e.storage().persistent().set(&stake_key, &remaining);
-        e.storage().persistent().extend_ttl(
-            &stake_key,
-            KEEPER_BALANCE_BUMP_THRESHOLD,
-            KEEPER_BALANCE_BUMP_LEDGERS,
-        );
+        if remaining == 0 {
+            e.storage().persistent().remove(&stake_key);
+        } else {
+            e.storage().persistent().set(&stake_key, &remaining);
+            e.storage().persistent().extend_ttl(
+                &stake_key,
+                KEEPER_BALANCE_BUMP_THRESHOLD,
+                KEEPER_BALANCE_BUMP_LEDGERS,
+            );
+        }
 
         let unlock_ledger = e.ledger().sequence().saturating_add(UNBOND_DELAY_LEDGERS);
         let request = UnbondRequest {
@@ -189,6 +193,14 @@ impl KeeperRegistry {
         if amount <= 0 {
             return Err(KeeperError::InvalidReward);
         }
+        let token_addr: Address = e
+            .storage()
+            .instance()
+            .get(&DataKey::RewardToken)
+            .ok_or(KeeperError::NotInitialized)?;
+        if treasury == e.current_contract_address() || treasury == token_addr {
+            return Err(KeeperError::InvalidDestination);
+        }
 
         let stake_key = DataKey::KeeperStake(keeper.clone());
         let current_stake = keeper_stake_of(&e, &keeper);
@@ -211,12 +223,16 @@ impl KeeperRegistry {
         let remaining_stake = current_stake
             .checked_sub(from_stake)
             .ok_or(KeeperError::ArithmeticOverflow)?;
-        e.storage().persistent().set(&stake_key, &remaining_stake);
-        e.storage().persistent().extend_ttl(
-            &stake_key,
-            KEEPER_BALANCE_BUMP_THRESHOLD,
-            KEEPER_BALANCE_BUMP_LEDGERS,
-        );
+        if remaining_stake == 0 {
+            e.storage().persistent().remove(&stake_key);
+        } else {
+            e.storage().persistent().set(&stake_key, &remaining_stake);
+            e.storage().persistent().extend_ttl(
+                &stake_key,
+                KEEPER_BALANCE_BUMP_THRESHOLD,
+                KEEPER_BALANCE_BUMP_LEDGERS,
+            );
+        }
 
         // ...then whatever remainder is still needed from the pending
         // unbond, if any (from_unbond is 0, and this block a no-op, in the
@@ -224,13 +240,14 @@ impl KeeperRegistry {
         let from_unbond = amount
             .checked_sub(from_stake)
             .ok_or(KeeperError::ArithmeticOverflow)?;
-        if from_unbond > 0 {
+        let unbond_unlock_ledger = if from_unbond > 0 {
             // from_unbond > 0 implies total_slashable > current_stake, which
             // implies pending_unbond_amount > 0, which implies pending_unbond
             // is Some — but per issue #441's no-panicking-expects discipline,
             // this still returns a typed error rather than asserting it,
             // exactly like dispute_execution's credits.get(index) above.
             let mut request = pending_unbond.ok_or(KeeperError::ArithmeticOverflow)?;
+            let unlock_ledger = request.unlock_ledger;
             let remaining_unbond = request
                 .amount
                 .checked_sub(from_unbond)
@@ -246,12 +263,17 @@ impl KeeperRegistry {
                     KEEPER_BALANCE_BUMP_LEDGERS,
                 );
             }
-        }
+            Some(unlock_ledger)
+        } else {
+            None
+        };
 
         let slash_id = next_slash_id(&e);
         let record = SlashRecord {
             keeper: keeper.clone(),
             amount,
+            from_unbond,
+            unbond_unlock_ledger,
             reason: reason.clone(),
             ledger: e.ledger().sequence(),
             appealed: false,
@@ -352,19 +374,24 @@ impl KeeperRegistry {
     // contract does not hold it in escrow while an appeal is pending (see
     // docs/STAKING_DESIGN.md §4.1: a post-slash appeal, not a pre-slash
     // hold). Upholding an appeal is therefore a genuine refund, not an
-    // internal bookkeeping reversal: the admin must supply the funds being
+    // internal bookkeeping reversal: a payer must supply the funds being
     // returned, exactly as `stake_deposit` requires the depositing party to
-    // authorize and fund its own transfer. `uphold_appeal = true` pulls
-    // `record.amount` from `admin` into the contract and credits it back to
-    // the keeper's stake; `uphold_appeal = false` leaves the slash standing
-    // with no transfer. Either way the appeal is considered resolved and
-    // the record is removed, so it cannot be re-resolved.
+    // authorize and fund its own transfer. `refund_source` lets a governance
+    // or multisig admin that holds no tokens direct the refund transfer from
+    // a funded treasury/reserve address (which must authorize the call via
+    // `require_auth` when `uphold_appeal` is true); `None` defaults to
+    // `admin`. `uphold_appeal = true` pulls `record.amount` from the payer
+    // into the contract and credits it back to the keeper's stake;
+    // `uphold_appeal = false` leaves the slash standing with no transfer.
+    // Either way the appeal is considered resolved and the record is removed,
+    // so it cannot be re-resolved.
 
     pub fn resolve_slash_appeal(
         e: Env,
         admin: Address,
         slash_id: u64,
         uphold_appeal: bool,
+        refund_source: Option<Address>,
     ) -> Result<(), KeeperError> {
         require_admin(&e, &admin)?;
 
@@ -379,6 +406,16 @@ impl KeeperRegistry {
             return Err(KeeperError::SlashNotFound);
         }
 
+        let payer = if uphold_appeal {
+            let payer = refund_source.unwrap_or_else(|| admin.clone());
+            if payer != admin {
+                payer.require_auth();
+            }
+            Some(payer)
+        } else {
+            None
+        };
+
         bump_instance(&e);
 
         // Effects before interaction: the record is removed (so a second
@@ -386,20 +423,72 @@ impl KeeperRegistry {
         // never-appealed id would) before the refund transfer runs.
         e.storage().persistent().remove(&record_key);
 
-        if uphold_appeal {
+        if let Some(payer) = payer {
             let stake_key = DataKey::KeeperStake(record.keeper.clone());
             let current = keeper_stake_of(&e, &record.keeper);
             let restored = current
                 .checked_add(record.amount)
                 .ok_or(KeeperError::ArithmeticOverflow)?;
-            e.storage().persistent().set(&stake_key, &restored);
-            e.storage().persistent().extend_ttl(
-                &stake_key,
-                KEEPER_BALANCE_BUMP_THRESHOLD,
-                KEEPER_BALANCE_BUMP_LEDGERS,
-            );
 
-            reward_token(&e)?.transfer(&admin, &e.current_contract_address(), &record.amount);
+            if record.from_unbond > 0 {
+                let unbond_key = DataKey::UnbondRequest(record.keeper.clone());
+                let existing_unbond: Option<UnbondRequest> =
+                    e.storage().persistent().get(&unbond_key);
+
+                match (record.unbond_unlock_ledger, existing_unbond) {
+                    (Some(unlock_ledger), None) => {
+                        let restored_request = UnbondRequest {
+                            amount: record.from_unbond,
+                            unlock_ledger,
+                        };
+                        e.storage().persistent().set(&unbond_key, &restored_request);
+                        e.storage().persistent().extend_ttl(
+                            &unbond_key,
+                            KEEPER_BALANCE_BUMP_THRESHOLD,
+                            KEEPER_BALANCE_BUMP_LEDGERS,
+                        );
+                    }
+                    (Some(unlock_ledger), Some(mut current_unbond))
+                        if current_unbond.unlock_ledger == unlock_ledger =>
+                    {
+                        current_unbond.amount = current_unbond
+                            .amount
+                            .checked_add(record.from_unbond)
+                            .ok_or(KeeperError::ArithmeticOverflow)?;
+                        e.storage().persistent().set(&unbond_key, &current_unbond);
+                        e.storage().persistent().extend_ttl(
+                            &unbond_key,
+                            KEEPER_BALANCE_BUMP_THRESHOLD,
+                            KEEPER_BALANCE_BUMP_LEDGERS,
+                        );
+                    }
+                    _ => {
+                        // A conflicting newer UnbondRequest is already active
+                        // (or no original unlock_ledger was recorded); return
+                        // the unbonded portion to KeeperStake rather than
+                        // overwriting or extending the newer request's delay.
+                        stake_restore = stake_restore
+                            .checked_add(record.from_unbond)
+                            .ok_or(KeeperError::ArithmeticOverflow)?;
+                    }
+                }
+            }
+
+            if stake_restore > 0 {
+                let stake_key = DataKey::KeeperStake(record.keeper.clone());
+                let current = keeper_stake_of(&e, &record.keeper);
+                let restored = current
+                    .checked_add(stake_restore)
+                    .ok_or(KeeperError::ArithmeticOverflow)?;
+                e.storage().persistent().set(&stake_key, &restored);
+                e.storage().persistent().extend_ttl(
+                    &stake_key,
+                    KEEPER_BALANCE_BUMP_THRESHOLD,
+                    KEEPER_BALANCE_BUMP_LEDGERS,
+                );
+            }
+
+            reward_token(&e)?.transfer(&payer, &e.current_contract_address(), &record.amount);
         }
 
         emit_slash_appeal_resolved(&e, slash_id, uphold_appeal);
@@ -444,6 +533,9 @@ impl KeeperRegistry {
         if task.owner != owner {
             return Err(KeeperError::NotTaskOwner);
         }
+        if task.status != crate::TaskStatus::Executed {
+            return Err(KeeperError::InvalidTaskStatus);
+        }
         let keeper = task.claimer.clone().ok_or(KeeperError::NoPendingCredit)?;
 
         let mut credits = pending_credits_of(&e, &keeper);
@@ -482,14 +574,7 @@ impl KeeperRegistry {
         bump_instance(&e);
         credit.disputed = true;
         credits.set(index as u32, credit);
-        e.storage()
-            .persistent()
-            .set(&DataKey::PendingReward(keeper.clone()), &credits);
-        e.storage().persistent().extend_ttl(
-            &DataKey::PendingReward(keeper.clone()),
-            KEEPER_BALANCE_BUMP_THRESHOLD,
-            KEEPER_BALANCE_BUMP_LEDGERS,
-        );
+        save_pending_credits(&e, &keeper, &credits);
 
         emit_execution_disputed(&e, task_id, &keeper);
         Ok(())
@@ -560,23 +645,46 @@ impl KeeperRegistry {
             }
         }
 
-        let key = DataKey::PendingReward(keeper.clone());
-        if remaining.is_empty() {
-            e.storage().persistent().remove(&key);
-        } else {
-            e.storage().persistent().set(&key, &remaining);
-            e.storage().persistent().extend_ttl(
-                &key,
-                KEEPER_BALANCE_BUMP_THRESHOLD,
-                KEEPER_BALANCE_BUMP_LEDGERS,
-            );
-        }
+        save_pending_credits(&e, &keeper, &remaining);
 
         if forfeited > 0 {
             accrue_fee(&e, forfeited)?;
         }
+        if uphold_dispute {
+            crate::reputation::revert_success(&e, &keeper);
+        }
 
         emit_execution_dispute_resolved(&e, task_id, uphold_dispute);
+        Ok(())
+    }
+
+    // ── renew_keeper_ttl ─────────────────────────────────────────────────────
+    //
+    // Permissionless: any caller can extend the instance TTL and the persistent
+    // TTL of any existing keeper bookkeeping entries (`KeeperReward`,
+    // `KeeperStake`, `UnbondRequest`, `PendingReward`, and `ReputationRecord`)
+    // without modifying their stored values. Missing entries are safely ignored.
+
+    pub fn renew_keeper_ttl(e: Env, keeper: Address) -> Result<(), KeeperError> {
+        require_initialized(&e)?;
+        bump_instance(&e);
+
+        let keys = [
+            DataKey::KeeperReward(keeper.clone()),
+            DataKey::KeeperStake(keeper.clone()),
+            DataKey::UnbondRequest(keeper.clone()),
+            DataKey::PendingReward(keeper.clone()),
+        ];
+        for key in &keys {
+            if e.storage().persistent().has(key) {
+                e.storage().persistent().extend_ttl(
+                    key,
+                    KEEPER_BALANCE_BUMP_THRESHOLD,
+                    KEEPER_BALANCE_BUMP_LEDGERS,
+                );
+            }
+        }
+        crate::reputation::renew_reputation_ttl(&e, &keeper);
         Ok(())
     }
 }

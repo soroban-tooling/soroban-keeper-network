@@ -273,3 +273,29 @@ fn reputation_floor_compares_stored_score_not_decayed_score() {
     s.registry.claim_task(&keeper, &task_id);
     assert_eq!(s.registry.get_task(&task_id).claimer, Some(keeper));
 }
+
+#[test]
+fn upheld_execution_dispute_reverts_reputation_success() {
+    let s = setup_long_lived();
+    let keeper = Address::generate(&s.env);
+    s.registry.set_dispute_window(&s.admin, &100);
+    execute_as(&s, &keeper);
+
+    let before = s.registry.keeper_reputation(&keeper);
+    assert_eq!(before.successes, 1);
+    assert_eq!(before.score_bps, 10_000);
+
+    // Register, claim, execute, dispute, and uphold the dispute.
+    let task_id = register_default_task(&s);
+    s.registry.claim_task(&keeper, &task_id);
+    s.registry.execute_task(&keeper, &task_id);
+    assert_eq!(s.registry.keeper_reputation(&keeper).successes, 2);
+
+    s.registry.dispute_execution(&s.owner, &task_id);
+    s.registry
+        .resolve_execution_dispute(&s.admin, &task_id, &true);
+
+    let after = s.registry.keeper_reputation(&keeper);
+    assert_eq!(after.successes, 1);
+    assert_eq!(after.score_bps, 10_000);
+}

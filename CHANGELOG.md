@@ -6,6 +6,95 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — treasury initialization and TTL guards, registry property tests (E23)
+
+- Treasury mutating calls now enforce `NotInitialized` before any state
+  change, and TTLs are renewed consistently on every mutation path.
+- Keeper-registry and treasury `VERSION` bumped for E23.
+- Added property tests stepping the staking dispute and slashing sequence
+  in the keeper registry.
+
+### Added — docs link checking and task lifecycle guide
+
+- `scripts/check-md-links.py`: dependency-free checker for relative links and
+  `#anchors` in every tracked Markdown file, run on every PR by the new
+  `markdown-links` job in `pr-hygiene.yml`. External links are checked weekly by
+  `link-check-external.yml`. See `docs/CI.md`.
+- `docs/TASK_LIFECYCLE.md`: state diagram, guards, entry points, emitted events,
+  lock-window and deadline rules, and per-transition costs for the five task states.
+- Repaired `.github/workflows/pr-hygiene.yml`, which had duplicate top-level
+  `on`/`permissions`/`jobs` keys and a truncated `changelog` job from an earlier
+  merge, so GitHub never loaded it and none of its jobs ran.
+- Fixed 14 existing broken relative links and anchors in Markdown files found by
+  the new checker.
+### Added — documentation site and integration guide (E20, E22)
+
+- `docs/site/`: an mdBook documentation site that groups the existing Markdown
+  into Concepts, Guides, Reference and Operations without moving any source
+  file. Build it with `make docs`.
+- `.github/workflows/docs.yml`: builds the site on pull requests that touch the
+  docs and deploys it to GitHub Pages on pushes to `main`.
+- `docs/INTEGRATION_GUIDE.md`: decision guide for protocol teams, with a worked
+  reward-sizing calculation.
+- `examples/README.md`: examples index and epic E22 retrospective.
+- Fixed a broken relative link in `docs/GOVERNANCE_TESTNET_REPORT.md`.
+
+### Added - bounded execution dispute credits (VERSION bumped to 7)
+
+- `PendingReward` is capped at `MAX_PENDING_CREDITS` (50). When the cap is
+  reached, `execute_task` finalizes matured credits before appending a new
+  one, and returns `TooManyPendingCredits` if no slot can be freed.
+- New read-only `max_pending_credits` view lets bots preflight the cap.
+- Matured credits are credited to `KeeperReward` in one storage write, with
+  one `RewardsFinalized` event per credit.
+- `VERSION` bumped from 6 to 7. No existing entry point signature changed.
+
+### Added — optional on-chain condition parameter (VERSION bumped to 6)
+
+- `register_task` now takes a required tenth parameter, `condition: Option<Address>`.
+  `None` behaves exactly as before this change; `Some(addr)` attaches an
+  optional conditional executor that `execute_task` may consult before execution.
+  Any address is permitted — conditions are permissionless, like keepers.
+- `BatchTaskParams` now includes `verifier: Option<Address>` and
+  `condition: Option<Address>` fields (previously, batch registration always
+  attached `None` for verifier and has no condition support yet; this slice
+  enables both).
+- `KeeperRegistryCrossContract::register_task` builder in `rust-sdk` updated
+  with `verifier` and `condition` parameters.
+- **This is a breaking ABI change** — every existing `register_task` call site
+  must add the new `condition` argument. Batch registration parameters also
+  now include two new fields.
+- `VERSION` bumped from 5 to 6.
+### Added — task conditions (E10, VERSION bumped to 6)
+
+- `register_task` and each `batch_register_tasks` entry now accept an optional
+  `condition: Option<Address>` parameter. The persisted `Task` record exposes
+  the same field and defaults it to `None` for unconditional tasks.
+- `claim_task` evaluates `ITaskCondition::is_met(task_id)` before writing claim
+  state. A false or failed check rejects with `ConditionNotMet`, leaves the
+  task pending, and emits the versioned `ConditionNotMet` event containing the
+  task ID and condition address.
+- `TaskRegistered` now includes the optional condition address. Contract
+  `VERSION` is 6 because the registration ABI, stored task schema, and event
+  payload changed.
+- Tasks may carry an optional condition contract implementing
+  `ITaskCondition::is_met(task_id) -> bool`. `claim_task` evaluates it before
+  writing claim state; `false`, a missing contract, or a failed invocation
+  rejects with `ConditionNotMet` and leaves the task pending.
+- `batch_register_tasks` accepts a condition on every entry and uses the same
+  validation helper as `register_task`. Mixed conditioned and unconditional
+  batches are covered by contract tests.
+- `TaskRegistered` now includes the optional condition address and rejected
+  checks emit `ConditionNotMet` with `(task_id, condition)`. The indexer stores
+  both, returns the condition from `GET /tasks/{task_id}`, and counts condition
+  rejections. Historical four-field registration events decode with a null
+  condition.
+- Contract `VERSION` is now 6 because the task struct, registration argument,
+  and registration event payload changed. See
+  `docs/TASK_CONDITIONS_DESIGN.md` and
+  `docs/TASK_CONDITIONS_SECURITY_REVIEW.md` for the interface, trust boundary,
+  security review, and E10 retrospective.
+
 ### Added — rust-sdk call context on every error (0345)
 
 - Every error `KeeperClient` and `KeeperRegistryClient` return now carries

@@ -21,11 +21,12 @@ use stellar_xdr::curr::{Limits, ReadXdr, ScAddress, ScVal};
 
 /// A scalar in an event payload, in the shapes the registry actually emits.
 ///
-/// This is deliberately not a general XDR value type: the contract emits only
-/// these six, and a narrow enum makes a payload-shape change a compile error
-/// in `parse.rs` rather than a runtime surprise.
+/// This is deliberately not a general XDR value type: the registry emits a
+/// small, fixed set of shapes, and a narrow enum makes a payload-shape change
+/// a compile error in `parse.rs` rather than a runtime surprise.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RawValue {
+    Void,
     U32(u32),
     U64(u64),
     I128(i128),
@@ -34,6 +35,10 @@ pub enum RawValue {
     Address(String),
     /// Hex-encoded bytes.
     Bytes(String),
+    /// Soroban Symbol (stored as a string).
+    Symbol(String),
+    /// Soroban String payload, decoded as UTF-8.
+    String(String),
 }
 
 /// One event as the RPC returns it, before typed parsing.
@@ -55,6 +60,8 @@ pub struct EventPage {
     pub events: Vec<RawEvent>,
     /// Highest ledger this page covers; ingestion checkpoints on it.
     pub latest_ledger_scanned: u32,
+    /// Opaque Soroban RPC pagination cursor returned alongside this page, if any.
+    pub cursor: Option<String>,
 }
 
 /// A source of contract events over a ledger range.
@@ -138,6 +145,8 @@ struct RawEventsPage {
     #[serde(default)]
     events: Vec<RawRpcEvent>,
     latest_ledger: u32,
+    #[serde(default)]
+    cursor: Option<String>,
 }
 
 /// One event exactly as `getEvents` serves it: topics and value are still
@@ -195,6 +204,7 @@ fn decode_address(addr: &ScAddress) -> String {
 
 fn decode_scval(val: ScVal) -> Result<RawValue> {
     match val {
+        ScVal::Void => Ok(RawValue::Void),
         ScVal::U32(v) => Ok(RawValue::U32(v)),
         ScVal::U64(v) => Ok(RawValue::U64(v)),
         ScVal::I128(parts) => {
@@ -205,6 +215,13 @@ fn decode_scval(val: ScVal) -> Result<RawValue> {
         ScVal::Bool(v) => Ok(RawValue::Bool(v)),
         ScVal::Address(addr) => Ok(RawValue::Address(decode_address(&addr))),
         ScVal::Bytes(b) => Ok(RawValue::Bytes(hex::encode(b.0.to_vec()))),
+        ScVal::Symbol(sym) => Ok(RawValue::Symbol(sym.0.to_string())),
+        ScVal::String(s) => {
+            let bytes: Vec<u8> = s.into();
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|e| anyhow!("ScVal::String payload is not valid UTF-8: {e}"))?;
+            Ok(RawValue::String(text.to_string()))
+        }
         other => Err(anyhow!(
             "unexpected value shape in event payload: {other:?}"
         )),
@@ -254,22 +271,43 @@ impl EventSource for HttpClient {
         start_ledger: u32,
         limit: u32,
     ) -> Result<EventPage> {
-        let params = json!({
-            "startLedger": start_ledger,
-            "filters": [{ "type": "contract", "contractIds": [contract_id] }],
-            "pagination": { "limit": limit },
-        });
-        let result = self.call("getEvents", params).await?;
-        let page: RawEventsPage =
-            serde_json::from_value(result).context("getEvents response had an unexpected shape")?;
-        let events = page
-            .events
-            .into_iter()
-            .map(decode_event)
-            .collect::<Result<Vec<RawEvent>>>()?;
+        let mut all_events = Vec::new();
+        let mut latest_ledger_scanned = 0u32;
+        let mut cursor: Option<String> = None;
+
+        loop {
+            let params = match &cursor {
+                None => json!({
+                    "startLedger": start_ledger,
+                    "filters": [{ "type": "contract", "contractIds": [contract_id] }],
+                    "pagination": { "limit": limit },
+                }),
+                Some(cur) => json!({
+                    "filters": [{ "type": "contract", "contractIds": [contract_id] }],
+                    "pagination": { "cursor": cur, "limit": limit },
+                }),
+            };
+            let result = self.call("getEvents", params).await?;
+            let page: RawEventsPage = serde_json::from_value(result)
+                .context("getEvents response had an unexpected shape")?;
+            let page_len = page.events.len();
+            latest_ledger_scanned = latest_ledger_scanned.max(page.latest_ledger);
+            for raw in page.events {
+                all_events.push(decode_event(raw)?);
+            }
+
+            let next_cursor = page.cursor.filter(|c| !c.is_empty());
+            if next_cursor.is_none() || page_len < limit as usize || next_cursor == cursor {
+                cursor = next_cursor;
+                break;
+            }
+            cursor = next_cursor;
+        }
+
         Ok(EventPage {
-            events,
-            latest_ledger_scanned: page.latest_ledger,
+            events: all_events,
+            latest_ledger_scanned,
+            cursor,
         })
     }
 
@@ -370,6 +408,7 @@ pub mod fixture {
             Ok(EventPage {
                 events,
                 latest_ledger_scanned: end.saturating_sub(1).min(self.tip),
+                cursor: None,
             })
         }
 
@@ -396,5 +435,116 @@ mod tests {
         let u32_one_b64 = "AAAAAwAAAAE=";
         let err = decode_symbol(u32_one_b64).unwrap_err();
         assert!(err.to_string().contains("Symbol"));
+    }
+
+    #[test]
+    fn raw_events_page_deserializes_optional_cursor() {
+        let with_cursor: RawEventsPage = serde_json::from_value(json!({
+            "events": [],
+            "latestLedger": 123,
+            "cursor": "0000123-0000000001"
+        }))
+        .unwrap();
+        assert_eq!(with_cursor.cursor.as_deref(), Some("0000123-0000000001"));
+        assert_eq!(with_cursor.latest_ledger, 123);
+
+        let without_cursor: RawEventsPage = serde_json::from_value(json!({
+            "events": [],
+            "latestLedger": 456
+        }))
+        .unwrap();
+        assert_eq!(without_cursor.cursor, None);
+    }
+
+    #[tokio::test]
+    async fn http_client_paginates_get_events_until_cursor_exhausted() {
+        use axum::{extract::State, routing::post, Json, Router};
+        use std::sync::{Arc, Mutex};
+        use stellar_xdr::curr::WriteXdr;
+        use tokio::net::TcpListener;
+
+        let captured_params: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let state = captured_params.clone();
+
+        // Valid base64 XDR for Symbol("reg") and empty ScVal::Vec.
+        let sym_b64 = stellar_xdr::curr::ScVal::Symbol(stellar_xdr::curr::ScSymbol(
+            "reg".try_into().unwrap(),
+        ))
+        .to_xdr_base64(Limits::none())
+        .unwrap();
+        let vec_b64 = stellar_xdr::curr::ScVal::Vec(Some(Default::default()))
+            .to_xdr_base64(Limits::none())
+            .unwrap();
+
+        let app = Router::new()
+            .route(
+                "/",
+                post(
+                    move |State(params_log): State<Arc<Mutex<Vec<Value>>>>,
+                          Json(req): Json<Value>| {
+                        let sym = sym_b64.clone();
+                        let val = vec_b64.clone();
+                        async move {
+                            let call_idx = {
+                                let mut guard = params_log.lock().unwrap();
+                                let idx = guard.len();
+                                guard.push(req["params"].clone());
+                                idx
+                            };
+                            let result = if call_idx == 0 {
+                                json!({
+                                    "latestLedger": 10,
+                                    "cursor": "cur-1",
+                                    "events": [{
+                                        "id": "1-1",
+                                        "ledger": 10,
+                                        "ledgerClosedAt": "2026-01-01T00:00:00Z",
+                                        "txHash": "tx1",
+                                        "topic": [sym],
+                                        "value": val
+                                    }]
+                                })
+                            } else {
+                                json!({
+                                    "latestLedger": 11,
+                                    "events": [{
+                                        "id": "2-2",
+                                        "ledger": 11,
+                                        "ledgerClosedAt": "2026-01-01T00:00:05Z",
+                                        "txHash": "tx2",
+                                        "topic": [sym],
+                                        "value": val
+                                    }]
+                                })
+                            };
+                            Json(json!({ "jsonrpc": "2.0", "id": 1, "result": result }))
+                        }
+                    },
+                ),
+            )
+            .with_state(state);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = HttpClient::new(&format!("http://{addr}/"));
+        let page = client.get_events("CCONTRACT", 10, 1).await.unwrap();
+        server.abort();
+
+        assert_eq!(page.events.len(), 2);
+        assert_eq!(page.events[0].tx_hash, "tx1");
+        assert_eq!(page.events[1].tx_hash, "tx2");
+        assert_eq!(page.latest_ledger_scanned, 11);
+        assert_eq!(page.cursor, None);
+
+        let params = captured_params.lock().unwrap();
+        assert_eq!(params.len(), 2);
+        assert_eq!(params[0]["startLedger"], 10);
+        assert!(params[1].get("startLedger").is_none());
+        assert_eq!(params[1]["pagination"]["cursor"], "cur-1");
+        assert_eq!(params[1]["pagination"]["limit"], 1);
     }
 }

@@ -7,6 +7,10 @@ name: Release
 # publishing it here lets anyone verify that a deployed contract corresponds to
 # a specific tagged commit of this repository.
 #
+# Two builds are run in separate jobs to verify the WASM is reproducible — both
+# should produce identical sha256 hashes. See docs/DEPLOYING.md for how to
+# reproduce the hash locally.
+#
 # Usage:
 #   git tag -a v0.2.0 -m "Release v0.2.0"
 #   git push origin v0.2.0
@@ -23,79 +27,308 @@ on:
 permissions:
   contents: write
 
+env:
+  # Production contract packages and the lib stem of their cdylib WASM artifact.
+  CONTRACT_WASMS: |
+    keeper-registry:keeper_registry
+    keeper-treasury:keeper_treasury
+    keeper-governance:keeper_governance
+    governance-token:governance_token
+    keeper-oracle-client:oracle_client
+    oracle-deviation-condition:oracle_deviation_condition
+    time-window-condition:time_window_condition
+
 jobs:
-  release:
-    name: Build and publish release
-    runs-on: ubuntu-latest
+  # ───────────────────────────────────────────────────────────────────────────
+  # First reproducible build in a clean environment
+  # ───────────────────────────────────────────────────────────────────────────
+  build-a:
+    name: Build release WASM (build-a)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
+      # The release body is the CHANGELOG section for this version. Extract it
+      # before building so a tag without a section fails in seconds, not after
+      # the WASM build, and nothing is published.
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: scripts/extract-changelog-section.sh "$TAG" CHANGELOG.md > RELEASE_NOTES.md
 
-      # A release must not ship code that fails its own test suite.
+      - name: Install Rust (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Run tests
         run: cargo test --workspace --locked
 
-      - name: Build release WASM
+      - name: Build release WASMs
         run: |
-          cargo build --locked --release \
-            --target wasm32-unknown-unknown \
-            --package keeper-registry
-
+          while IFS=: read -r package lib; do
+            [ -n "$package" ] || continue
+            cargo build --locked --release \
+              --target wasm32-unknown-unknown \
+              --package "$package"
+          done <<< "$CONTRACT_WASMS"
       - name: Install wasm-opt
         run: |
-          VERSION=version_119
+          VERSION=$(grep '^binaryen ' .tool-versions | cut -d' ' -f2)
           curl -sSL "https://github.com/WebAssembly/binaryen/releases/download/${VERSION}/binaryen-${VERSION}-x86_64-linux.tar.gz" \
             | tar -xz
           echo "$PWD/binaryen-${VERSION}/bin" >> "$GITHUB_PATH"
 
-      - name: Optimize WASM and record hashes
-        id: artifacts
+      - name: Optimize WASMs and compute hashes
+        id: build
         run: |
           mkdir -p dist
-          RAW=target/wasm32-unknown-unknown/release/keeper_registry.wasm
-          # Bulk-memory and sign-extension are emitted by the Soroban WASM
-          # target; wasm-opt refuses to validate the module without them.
-          # This must match the flags used in ci.yml so the size reported on a
-          # PR is the size that ships in the release.
-          wasm-opt -Oz --strip-debug \
-            --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
-            "$RAW" -o dist/keeper_registry.optimized.wasm
-          cp "$RAW" dist/keeper_registry.wasm
+          while IFS=: read -r package lib; do
+            [ -n "$package" ] || continue
+            RAW="target/wasm32-unknown-unknown/release/${lib}.wasm"
+            if [ ! -f "$RAW" ]; then
+              echo "::error::Expected WASM artifact not found: $RAW"
+              exit 1
+            fi
+            wasm-opt -Oz --strip-debug \
+              --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
+              "$RAW" -o "dist/${lib}.optimized.wasm"
+            cp "$RAW" "dist/${lib}.wasm"
+          done <<< "$CONTRACT_WASMS"
           cd dist
           sha256sum ./*.wasm > SHA256SUMS.txt
           cat SHA256SUMS.txt
           {
+            echo "count=$(ls ./*.optimized.wasm | wc -l)"
             echo "sha256=$(sha256sum keeper_registry.optimized.wasm | cut -d' ' -f1)"
             echo "size=$(stat -c%s keeper_registry.optimized.wasm)"
           } >> "$GITHUB_OUTPUT"
+      - name: Generate Rust workspace SBOM
+        uses: cyclonedx/gh-action@v4
+        with:
+          version: v1
+          spec-version: "1.4"
+          output-directory: dist
+          output-filename: "rust-workspace-sbom.json"
+
+      - name: Upload WASM and hash
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-a-artifacts
+          path: dist/
+          retention-days: 1
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # Second reproducible build in a separate clean environment
+  # ───────────────────────────────────────────────────────────────────────────
+  build-b:
+    name: Build release WASM (build-b)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Install Rust (from rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+      - name: Build release WASMs
+        run: |
+          while IFS=: read -r package lib; do
+            [ -n "$package" ] || continue
+            cargo build --locked --release \
+              --target wasm32-unknown-unknown \
+              --package "$package"
+          done <<< "$CONTRACT_WASMS"
+      - name: Install wasm-opt
+        run: |
+          VERSION=$(grep '^binaryen ' .tool-versions | cut -d' ' -f2)
+          curl -sSL "https://github.com/WebAssembly/binaryen/releases/download/${VERSION}/binaryen-${VERSION}-x86_64-linux.tar.gz" \
+            | tar -xz
+          echo "$PWD/binaryen-${VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Optimize WASMs and compute hashes
+        id: build
+        run: |
+          mkdir -p dist
+          while IFS=: read -r package lib; do
+            [ -n "$package" ] || continue
+            RAW="target/wasm32-unknown-unknown/release/${lib}.wasm"
+            if [ ! -f "$RAW" ]; then
+              echo "::error::Expected WASM artifact not found: $RAW"
+              exit 1
+            fi
+            wasm-opt -Oz --strip-debug \
+              --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
+              "$RAW" -o "dist/${lib}.optimized.wasm"
+            cp "$RAW" "dist/${lib}.wasm"
+          done <<< "$CONTRACT_WASMS"
+          cd dist
+          sha256sum ./*.wasm > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          {
+            echo "count=$(ls ./*.optimized.wasm | wc -l)"
+            echo "sha256=$(sha256sum keeper_registry.optimized.wasm | cut -d' ' -f1)"
+            echo "size=$(stat -c%s keeper_registry.optimized.wasm)"
+          } >> "$GITHUB_OUTPUT"
+      - name: Generate Rust workspace SBOM
+        uses: cyclonedx/gh-action@v4
+        with:
+          version: v1
+          spec-version: "1.4"
+          output-directory: dist
+          output-filename: "rust-workspace-sbom.json"
+
+      - name: Upload WASM and hash
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-b-artifacts
+          path: dist/
+          retention-days: 1
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # Verify that both builds produced identical hashes (reproducible WASM)
+  # ───────────────────────────────────────────────────────────────────────────
+  verify-reproducible:
+    name: Verify reproducible builds
+    runs-on: ubuntu-24.04
+    needs: [build-a, build-b]
+    permissions:
+      contents: read
+    steps:
+      - name: Download build-a artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: build-a-artifacts
+          path: build-a/
+
+      - name: Download build-b artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: build-b-artifacts
+          path: build-b/
+
+      - name: Compare hashes and verify reproducibility
+        run: |
+          set -euo pipefail
+          while IFS=: read -r package lib; do
+            [ -n "$package" ] || continue
+            wasm="${lib}.optimized.wasm"
+            sha_a=$(grep -F "./${wasm}" build-a/SHA256SUMS.txt | cut -d' ' -f1)
+            sha_b=$(grep -F "./${wasm}" build-b/SHA256SUMS.txt | cut -d' ' -f1)
+            size_a=$(stat -c%s "build-a/${wasm}")
+            size_b=$(stat -c%s "build-b/${wasm}")
+
+            echo "${wasm} build-a=${sha_a:-missing} (${size_a} bytes) build-b=${sha_b:-missing} (${size_b} bytes)"
+
+            if [ -z "$sha_a" ] || [ "$sha_a" != "$sha_b" ] || [ "$size_a" != "$size_b" ]; then
+              echo "::error::Reproducibility check FAILED: ${wasm} differs between builds"
+              echo "Build-A: ${sha_a:-missing} ($size_a bytes)"
+              echo "Build-B: ${sha_b:-missing} ($size_b bytes)"
+              echo ""
+              echo "The WASM builds are not reproducible. This means the published hashes cannot"
+              echo "be trusted to verify a deployment. Investigate the differences with:"
+              echo "  wasm2wat build-a/${wasm} > a.wat"
+              echo "  wasm2wat build-b/${wasm} > b.wat"
+              echo "  diff a.wat b.wat"
+              exit 1
+            fi
+          done <<< "$CONTRACT_WASMS"
+
+          echo "Reproducibility check PASSED: all contract WASMs produce identical hashes"
+      - name: Upload both WASMs for analysis (on mismatch)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: reproducibility-check-artifacts
+          path: |
+            build-a/*.optimized.wasm
+            build-b/*.optimized.wasm
+            build-a/SHA256SUMS.txt
+            build-b/SHA256SUMS.txt
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-24.04
+    needs: [verify-reproducible, build-a]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Download verified WASM artifacts
+        uses: actions/download-artifact@v7
+        with:
+          name: build-a-artifacts
+          path: dist/
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Generate npm package SBOMs
+        run: |
+          npx @cyclonedx/npm@latest --output-file dist/npm-packages-sbom.json --output-format json
+          # Also generate individual package SBOMs for each package
+          for package_dir in packages/*/; do
+            package_name=$(basename "$package_dir")
+            cd "$package_dir"
+            npx @cyclonedx/npm@latest --output-file "../../dist/npm-${package_name}-sbom.json" --output-format json --type library
+            cd ../../
+          done
 
       - name: Assemble release notes
         env:
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
-          SHA256: ${{ steps.artifacts.outputs.sha256 }}
-          SIZE: ${{ steps.artifacts.outputs.size }}
         run: |
           previous=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
           {
             echo "## Soroban Keeper Network ${TAG}"
             echo
-            echo "### Contract artifact"
+            echo "### Contract artifacts"
             echo
-            echo "| Field | Value |"
-            echo "|-------|-------|"
-            echo "| File | \`keeper_registry.optimized.wasm\` |"
-            echo "| Size | ${SIZE} bytes |"
-            echo "| sha256 | \`${SHA256}\` |"
+            echo "| File | Size | sha256 |"
+            echo "|------|------|--------|"
+            for wasm in dist/*.optimized.wasm; do
+              name=$(basename "$wasm")
+              size=$(stat -c%s "$wasm")
+              sha256=$(sha256sum "$wasm" | cut -d' ' -f1)
+              echo "| \`${name}\` | ${size} bytes | \`${sha256}\` |"
+            done
             echo
-            echo "Verify a deployment matches this release by comparing the WASM hash"
-            echo "reported by \`stellar contract install\` against the sha256 above."
+            echo "These release WASMs are **reproducible** — each hash was verified by building"
+            echo "every contract twice in separate environments and confirming bit-for-bit identity."
+            echo "See [docs/DEPLOYING.md](docs/DEPLOYING.md) to reproduce these hashes locally."
+            echo
+            echo "Verify a deployment matches this release by comparing the WASM hash reported by"
+            echo "\`stellar contract install\` against the sha256 values above."
+            echo
+            echo "### Bill of Materials"
+            echo
+            echo "CycloneDX SBOMs are attached to this release:"
+            echo
+            echo "- \`rust-workspace-sbom.json\` — Rust workspace dependencies"
+            echo "- \`npm-packages-sbom.json\` — All npm packages"
+            echo "- \`npm-*.json\` — Individual npm package SBOMs"
+            echo
+            echo "SBOMs list exact resolved versions from Cargo.lock and package-lock.json files."
             echo
             echo "### Changes"
             echo
@@ -110,16 +343,18 @@ jobs:
             echo "See [CHANGELOG.md](CHANGELOG.md) for the curated summary."
           } > RELEASE_NOTES.md
           cat RELEASE_NOTES.md
-
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
+          WASM_FILES=$(find dist -maxdepth 1 -name "*.wasm" -type f | sort)
+          SBOM_FILES=$(find dist -maxdepth 1 -name "*sbom*.json" -type f | sort)
+
           gh release create "$TAG" \
             --title "$TAG" \
             --notes-file RELEASE_NOTES.md \
             --verify-tag \
-            dist/keeper_registry.wasm \
-            dist/keeper_registry.optimized.wasm \
-            dist/SHA256SUMS.txt
+            $WASM_FILES \
+            dist/SHA256SUMS.txt \
+            $SBOM_FILES

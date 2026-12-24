@@ -53,6 +53,8 @@ The one table every other table and every derived view is built from.
 | `keeper_address` | `TEXT`, nullable | Denormalised the same way, for events carrying a keeper. |
 | `payload` | `TEXT NOT NULL` | The event's full typed payload as JSON, exactly the shape the REST feed and WebSocket feed both emit (`IndexedEvent.payload` in `indexer/openapi.yaml`) — decoding it once at ingestion and storing the result means neither API surface needs its own second parser. |
 
+| `condition_address` | `TEXT`, nullable | Condition carried by registration and rejection events. `NULL` for unconditioned tasks and historical events. Added by migration `0004_task_conditions.sql`. |
+
 Constraints and indexes:
 - `UNIQUE (tx_hash, event_index)` is the idempotency guarantee: re-ingesting
   an already-seen emission — from an overlapping backfill page or a retried
@@ -61,6 +63,7 @@ Constraints and indexes:
 - `idx_events_task`, `idx_events_owner`, `idx_events_keeper` are partial
   indexes (`WHERE ... IS NOT NULL`) over the three denormalised columns,
   backing `task_history`/`task_ids_by_owner`/`task_ids_by_keeper`.
+- `idx_events_condition` is a partial index over non-null condition addresses.
 - `idx_events_keeper_time` is a covering index over
   `(keeper_address, ledger_close_time)`, specifically for the leaderboard
   and keeper-balance queries, which both scan a keeper's executions over a
@@ -84,16 +87,17 @@ Exposed via `Store::checkpoint`/`save_checkpoint`, and via the REST
 
 ### `ledger_fingerprints`
 
-Per-ledger content fingerprints, so a ledger the RPC source later reports
-*differently* is detected rather than silently absorbed (reorg/RPC-view
-discrepancy detection, issue 0224). A row is written the first time a
-ledger is observed and **never updated** — on a disagreement, the original
-is the only evidence the two views ever differed, so overwriting it would
-destroy exactly the thing this table exists to preserve.
+Per-contract, per-ledger content fingerprints, so a ledger the RPC source later
+reports *differently* is detected rather than silently absorbed (reorg/RPC-view
+discrepancy detection, issues 0224 and 986). A row is written the first time a
+`(contract_id, ledger)` pair is observed and **never updated** — on a
+disagreement, the original is the only evidence the two views ever differed, so
+overwriting it would destroy exactly the thing this table exists to preserve.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `ledger` | `INTEGER PRIMARY KEY` | The ledger this fingerprint covers. |
+| `contract_id` | `TEXT NOT NULL` | Contract identifier this fingerprint belongs to (`PRIMARY KEY (contract_id, ledger)`). |
+| `ledger` | `INTEGER NOT NULL` | The ledger this fingerprint covers (`PRIMARY KEY (contract_id, ledger)`). |
 | `event_count` | `INTEGER NOT NULL` | How many events the source reported for this ledger, at first sight. |
 | `digest` | `INTEGER NOT NULL` | An order-independent digest over the ledger's events. Stored as `INTEGER` (SQLite has no unsigned type); read back through the same cast it was written with. |
 | `first_seen_at` | `INTEGER NOT NULL` | When this fingerprint was recorded. |

@@ -10,6 +10,7 @@ use crate::errors::KeeperError;
 use crate::internal::*;
 use crate::reputation::reputation_floor_bps;
 use crate::types::{DataKey, Task, TaskStatus};
+use crate::TaskConditionClient;
 use crate::{KeeperRegistry, KeeperRegistryArgs, KeeperRegistryClient};
 
 #[contractimpl]
@@ -66,6 +67,8 @@ impl KeeperRegistry {
     }
     /// Read-only: the pending admin from a propose_admin call, if any
     /// (issue #1005). Will become the admin if accept_admin is called.
+
+    /// Returns the address currently proposed as the next admin, if any.
     pub fn pending_admin(e: Env) -> Option<Address> {
         e.storage().instance().get(&DataKey::PendingAdmin)
     }
@@ -81,20 +84,33 @@ impl KeeperRegistry {
     pub fn reward_token_address(e: Env) -> Option<Address> {
         e.storage().instance().get(&DataKey::RewardToken)
     }
-    /// True if the task can be claimed right now: it exists, its deadline has
-    /// not passed, and it is either Pending or a Claimed task whose lock window
-    /// has elapsed. Lets keeper bots pre-filter candidates without simulating a
-    /// full claim_task call.
+    /// True if the task can be claimed right now: the registry is not paused,
+    /// the task exists, its deadline has not passed, and it is either Pending
+    /// or a Claimed task whose lock window has elapsed. Lets keeper bots
+    /// pre-filter candidates without simulating a full claim_task call.
     pub fn is_claimable(e: Env, task_id: u64) -> bool {
+        if require_not_paused(&e).is_err() {
+            return false;
+        }
         match load_task(&e, task_id) {
             Ok(task) => {
                 if e.ledger().timestamp() >= task.deadline {
                     return false;
                 }
-                match task.status {
+                let state_allows_claim = match task.status {
                     TaskStatus::Pending => true,
                     TaskStatus::Claimed => lock_expired(&e, &task),
                     _ => false,
+                };
+                if !state_allows_claim {
+                    return false;
+                }
+                match task.condition {
+                    Some(condition) => matches!(
+                        TaskConditionClient::new(&e, &condition).try_is_met(&task_id),
+                        Ok(Ok(true))
+                    ),
+                    None => true,
                 }
             }
             Err(_) => false,
@@ -164,5 +180,56 @@ impl KeeperRegistry {
         keeper: Address,
     ) -> soroban_sdk::Vec<crate::types::PendingCredit> {
         pending_credits_of(&e, &keeper)
+    }
+    /// Read-only: sum of `net_reward` for all undisputed `PendingCredit`
+    /// entries for `keeper` where `current_ledger >= unlock_ledger`.
+    /// Uses checked addition and does not modify storage or TTL.
+    pub fn matured_pending_rewards(e: Env, keeper: Address) -> Result<i128, KeeperError> {
+        let now = e.ledger().sequence();
+        let credits = pending_credits_of(&e, &keeper);
+        let mut matured = 0i128;
+        for credit in credits.iter() {
+            if !credit.disputed && now >= credit.unlock_ledger {
+                matured = matured
+                    .checked_add(credit.net_reward)
+                    .ok_or(KeeperError::ArithmeticOverflow)?;
+            }
+        }
+        Ok(matured)
+    }
+    /// Read-only: breakdown of a keeper's pending credits as
+    /// `(undisputed_locked, disputed_amount, matured_amount)`.
+    /// Uses checked addition and does not modify storage or TTL.
+    pub fn total_pending_rewards(
+        e: Env,
+        keeper: Address,
+    ) -> Result<(i128, i128, i128), KeeperError> {
+        let now = e.ledger().sequence();
+        let credits = pending_credits_of(&e, &keeper);
+        let mut locked = 0i128;
+        let mut disputed = 0i128;
+        let mut matured = 0i128;
+        for credit in credits.iter() {
+            if credit.disputed {
+                disputed = disputed
+                    .checked_add(credit.net_reward)
+                    .ok_or(KeeperError::ArithmeticOverflow)?;
+            } else if now >= credit.unlock_ledger {
+                matured = matured
+                    .checked_add(credit.net_reward)
+                    .ok_or(KeeperError::ArithmeticOverflow)?;
+            } else {
+                locked = locked
+                    .checked_add(credit.net_reward)
+                    .ok_or(KeeperError::ArithmeticOverflow)?;
+            }
+        }
+        Ok((locked, disputed, matured))
+    }
+    /// Maximum number of entries `pending_reward` can hold, and the point at
+    /// which `execute_task` finalizes matured credits before appending
+    /// (issue #738). Exposed so bots can preflight instead of hardcoding it.
+    pub fn max_pending_credits(_e: Env) -> u32 {
+        MAX_PENDING_CREDITS
     }
 }

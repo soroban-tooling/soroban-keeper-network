@@ -70,6 +70,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiError'
+  /feeds/open-tasks:
+    get:
+      tags:
+      - indexer
+      summary: Open tasks grouped by oracle feed.
+      operationId: open_tasks_by_feed
+      responses:
+        '200':
+          description: Open tasks grouped by oracle feed
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/FeedTasksResponse'
   /health:
     get:
       tags:
@@ -87,7 +102,7 @@ paths:
     get:
       tags:
       - indexer
-      summary: Tasks a keeper has claimed or executed.
+      summary: Tasks a keeper has claimed or executed, paginated and capped.
       operationId: tasks_by_keeper
       parameters:
       - name: keeper
@@ -96,6 +111,22 @@ paths:
         required: true
         schema:
           type: string
+      - name: after
+        in: query
+        description: Cursor from a previous response's next_cursor
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: limit
+        in: query
+        description: Tasks per page (default 50, max 200)
+        required: false
+        schema:
+          type: integer
+          format: int32
+          minimum: 0
       responses:
         '200':
           description: Tasks for the keeper
@@ -121,7 +152,7 @@ paths:
           type: string
       - name: since
         in: query
-        description: Unix timestamp; omit for all time
+        description: Unix timestamp, normalized to 60s windows; omit for all time
         required: false
         schema:
           type: integer
@@ -151,7 +182,7 @@ paths:
     get:
       tags:
       - indexer
-      summary: Tasks registered by an owner.
+      summary: Tasks registered by an owner, paginated and capped.
       operationId: tasks_by_owner
       parameters:
       - name: owner
@@ -160,6 +191,22 @@ paths:
         required: true
         schema:
           type: string
+      - name: after
+        in: query
+        description: Cursor from a previous response's next_cursor
+        required: false
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: limit
+        in: query
+        description: Tasks per page (default 50, max 200)
+        required: false
+        schema:
+          type: integer
+          format: int32
+          minimum: 0
       responses:
         '200':
           description: Tasks for the owner
@@ -171,7 +218,7 @@ paths:
     get:
       tags:
       - indexer
-      summary: One task, with its full observed history.
+      summary: One task, with its observed history bounded by limit.
       operationId: get_task
       parameters:
       - name: task_id
@@ -181,6 +228,14 @@ paths:
         schema:
           type: integer
           format: int64
+          minimum: 0
+      - name: limit
+        in: query
+        description: Maximum history events to return (default 50, max 200)
+        required: false
+        schema:
+          type: integer
+          format: int32
           minimum: 0
       responses:
         '200':
@@ -282,6 +337,10 @@ components:
         - deadline
         - type
         properties:
+          condition:
+            type:
+            - string
+            - 'null'
           deadline:
             type: integer
             format: int64
@@ -298,6 +357,22 @@ components:
             type: string
             enum:
             - task_registered
+      - type: object
+        required:
+        - task_id
+        - condition
+        - type
+        properties:
+          condition:
+            type: string
+          task_id:
+            type: integer
+            format: int64
+            minimum: 0
+          type:
+            type: string
+            enum:
+            - condition_not_met
       - type: object
         required:
         - task_id
@@ -545,6 +620,28 @@ components:
             type: string
             enum:
             - reputation_updated
+      - type: object
+        required:
+        - task_id
+        - oracle
+        - asset
+        - threshold
+        - type
+        properties:
+          asset:
+            type: string
+          oracle:
+            type: string
+          task_id:
+            type: integer
+            format: int64
+            minimum: 0
+          threshold:
+            type: string
+          type:
+            type: string
+            enum:
+            - oracle_price_condition_set
       description: |-
         The decoded payload of one event.
 
@@ -560,6 +657,7 @@ components:
         `(verb, noun)` topic pair.
       enum:
       - task_registered
+      - condition_not_met
       - task_claimed
       - task_executed
       - task_expired
@@ -575,6 +673,26 @@ components:
       - initialized
       - upgraded
       - reputation_updated
+      - oracle_price_condition_set
+    FeedTasksResponse:
+      type: object
+      description: Open tasks grouped by oracle feed (oracle address + asset combination).
+      required:
+      - feed
+      - threshold
+      - tasks
+      properties:
+        feed:
+          type: string
+          description: Oracle address + asset identifier (e.g., "GORACLE:USD")
+        tasks:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskByFeed'
+          description: Open (pending or claimed) tasks depending on this feed
+        threshold:
+          type: string
+          description: Price threshold that triggers these tasks
     HealthResponse:
       type: object
       description: Service liveness and how far ingestion has reached.
@@ -764,6 +882,25 @@ components:
       - executions
       - reward
       - reputation
+    TaskByFeed:
+      type: object
+      description: A task grouped by its oracle feed (oracle address + asset).
+      required:
+      - task_id
+      - owner
+      - status
+      - reward
+      properties:
+        owner:
+          type: string
+        reward:
+          type: string
+        status:
+          type: string
+        task_id:
+          type: integer
+          format: int64
+          minimum: 0
     TaskDetail:
       type: object
       description: A task's current state together with the events that produced it.
@@ -789,6 +926,13 @@ components:
         address:
           type: string
           description: The address these tasks were selected by.
+        next_cursor:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Pass as `after` to fetch the next page; absent at the end of the list.
+          minimum: 0
         tasks:
           type: array
           items:
@@ -808,15 +952,31 @@ components:
       - status
       - reward
       - deadline
+      - condition_rejection_count
       - net_reward
       - last_ledger
       properties:
+        asset:
+          type:
+          - string
+          - 'null'
+          description: Asset identifier for oracle-price-threshold conditions, once set.
         claim_ledger:
           type:
           - integer
           - 'null'
           format: int32
           description: Ledger the claim was taken at.
+          minimum: 0
+        condition:
+          type:
+          - string
+          - 'null'
+          description: Optional on-chain condition configured when the task was registered.
+        condition_rejection_count:
+          type: integer
+          format: int64
+          description: Number of indexed claim attempts rejected by the condition.
           minimum: 0
         deadline:
           type: integer
@@ -836,6 +996,16 @@ components:
         net_reward:
           type: string
           description: Net reward paid on execution, once executed.
+        oracle_address:
+          type:
+          - string
+          - 'null'
+          description: Oracle address for oracle-price-threshold conditions, once set.
+        oracle_threshold:
+          type:
+          - string
+          - 'null'
+          description: Price threshold for oracle-price-threshold conditions, once set.
         owner:
           type: string
         reward:

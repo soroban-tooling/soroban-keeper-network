@@ -32,6 +32,7 @@ fn test_pause_blocks_registration_but_allows_withdraw() {
             &DEFAULT_TTL_LEDGERS,
             &60u32,
             &None,
+            &None,
         ),
         Err(Ok(KeeperError::ContractPaused))
     );
@@ -112,6 +113,7 @@ fn test_pause_policy_matrix_entry_point_by_entry_point() {
         &DEFAULT_TTL_LEDGERS,
         &120u32,
         &None,
+        &None,
     );
 
     let claimed_keeper = Address::generate(&s.env);
@@ -136,6 +138,7 @@ fn test_pause_policy_matrix_entry_point_by_entry_point() {
             &(s.env.ledger().timestamp() + 3_600),
             &DEFAULT_TTL_LEDGERS,
             &60u32,
+            &None,
             &None,
         ),
         Err(Ok(KeeperError::ContractPaused))
@@ -305,6 +308,7 @@ fn test_set_min_reward_rejects_below_floor() {
             &DEFAULT_TTL_LEDGERS,
             &60u32,
             &None,
+            &None,
         ),
         Err(Ok(KeeperError::InvalidReward))
     );
@@ -317,6 +321,7 @@ fn test_set_min_reward_rejects_below_floor() {
         &(s.env.ledger().timestamp() + 3_600),
         &DEFAULT_TTL_LEDGERS,
         &60u32,
+        &None,
         &None,
     );
     assert_eq!(id, 1u64);
@@ -533,4 +538,106 @@ fn set_reputation_floor_emits_old_and_new_floor() {
     assert_eq!(topics, expected_topics);
     let floors: (u32, u32) = data.try_into_val(&s.env).unwrap();
     assert_eq!(floors, (2_500, 7_000));
+}
+
+#[test]
+fn two_step_admin_transfer_hands_off_control() {
+    let s = setup();
+    let new_admin = Address::generate(&s.env);
+
+    s.registry.propose_admin(&s.admin, &new_admin);
+    assert_eq!(s.registry.pending_admin(), Some(new_admin.clone()));
+    assert_eq!(s.registry.admin(), Some(s.admin.clone()));
+
+    s.registry.accept_admin(&new_admin);
+    assert_eq!(s.registry.admin(), Some(new_admin.clone()));
+    assert_eq!(s.registry.pending_admin(), None);
+
+    assert_eq!(
+        s.registry.try_pause(&s.admin),
+        Err(Ok(KeeperError::Unauthorized))
+    );
+    s.registry.pause(&new_admin);
+    assert!(s.registry.is_paused());
+}
+
+#[test]
+fn accept_admin_rejects_a_wrong_caller() {
+    let s = setup();
+    let new_admin = Address::generate(&s.env);
+    let stranger = Address::generate(&s.env);
+
+    s.registry.propose_admin(&s.admin, &new_admin);
+    assert_eq!(
+        s.registry.try_accept_admin(&stranger),
+        Err(Ok(KeeperError::Unauthorized))
+    );
+    assert_eq!(s.registry.admin(), Some(s.admin.clone()));
+    assert_eq!(s.registry.pending_admin(), Some(new_admin));
+}
+
+#[test]
+fn accept_admin_requires_a_pending_transfer() {
+    let s = setup();
+    let new_admin = Address::generate(&s.env);
+
+    assert_eq!(
+        s.registry.try_accept_admin(&new_admin),
+        Err(Ok(KeeperError::Unauthorized))
+    );
+    assert_eq!(s.registry.admin(), Some(s.admin.clone()));
+}
+
+#[test]
+fn cancel_admin_transfer_clears_the_pending_admin() {
+    let s = setup();
+    let new_admin = Address::generate(&s.env);
+
+    s.registry.propose_admin(&s.admin, &new_admin);
+    s.registry.cancel_admin_transfer(&s.admin);
+
+    assert_eq!(s.registry.pending_admin(), None);
+    assert_eq!(s.registry.admin(), Some(s.admin.clone()));
+    assert_eq!(
+        s.registry.try_accept_admin(&new_admin),
+        Err(Ok(KeeperError::Unauthorized))
+    );
+}
+
+#[test]
+fn non_admin_cannot_propose_or_cancel_an_admin_transfer() {
+    let s = setup();
+    let new_admin = Address::generate(&s.env);
+    let stranger = Address::generate(&s.env);
+
+    assert_eq!(
+        s.registry.try_propose_admin(&stranger, &new_admin),
+        Err(Ok(KeeperError::Unauthorized))
+    );
+    assert_eq!(s.registry.pending_admin(), None);
+
+    s.registry.propose_admin(&s.admin, &new_admin);
+    assert_eq!(
+        s.registry.try_cancel_admin_transfer(&stranger),
+        Err(Ok(KeeperError::Unauthorized))
+    );
+    assert_eq!(s.registry.pending_admin(), Some(new_admin));
+}
+
+#[test]
+fn two_step_admin_transfer_emits_events() {
+    let s = setup();
+    let new_admin = Address::generate(&s.env);
+
+    s.registry.propose_admin(&s.admin, &new_admin);
+    let events = s.env.events().all();
+    let proposal = events.last().expect("proposal event");
+    let data: (Address, Address) = proposal.2.try_into_val(&s.env).unwrap();
+    assert_eq!(data, (s.admin.clone(), new_admin.clone()));
+
+    s.registry.accept_admin(&new_admin);
+    let events = s.env.events().all();
+    let accepted = events.last().expect("acceptance event");
+    let data: (Address, Address) = accepted.2.try_into_val(&s.env).unwrap();
+    assert_eq!(data, (s.admin.clone(), new_admin.clone()));
 }

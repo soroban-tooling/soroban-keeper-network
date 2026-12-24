@@ -11,12 +11,14 @@
 //! this line in the indexer works on these types, so the storage and
 //! aggregation logic can be tested without a network or a contract.
 
+use serde::{Deserialize, Serialize};
+
 /// Where in the chain an event was observed.
 ///
 /// Kept on every row so ingestion is replay-safe: the `(ledger, tx_index,
 /// event_index)` triple is unique and totally ordered, which is what both the
 /// idempotency constraint and the "full history in order" requirement rest on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct EventCursor {
     pub ledger: u32,
     pub tx_index: u32,
@@ -171,6 +173,28 @@ pub enum EventPayload {
         action: String,
         score: i128,
     },
+
+    // ── governance (issue #504 / #505) ───────────────────────────────────────
+    /// `("proposed", "gov")` — `(proposal_id, proposer, voting_end)`
+    ProposalCreated {
+        proposal_id: u64,
+        proposer: String,
+        eta: u64,
+        action: Option<String>,
+    },
+    /// `("vcast", "gov")` — `(proposal_id, voter, support, voting_power)`
+    VoteCast {
+        proposal_id: u64,
+        voter: String,
+        support: u32,
+        voting_power: Option<i128>,
+    },
+    /// `("executed", "gov")` — `(proposal_id,)`
+    ProposalExecuted { proposal_id: u64 },
+    /// `("exfail", "gov")` — `(proposal_id, error_code)` (helper only; not yet emitted)
+    ProposalExecutionFailed { proposal_id: u64 },
+    /// `("cancel", "gov")` — `(proposal_id,)` (helper only; not yet emitted)
+    ProposalCancelled { proposal_id: u64 },
 }
 
 impl EventPayload {
@@ -202,6 +226,11 @@ impl EventPayload {
             Self::StakeWithdrawn { .. } => ("wdraw", "stake"),
             Self::Slashed { .. } => ("slash", "stake"),
             Self::ReputationUpdated { .. } => ("update", "reputation"),
+            Self::ProposalCreated { .. } => ("proposed", "gov"),
+            Self::VoteCast { .. } => ("vcast", "gov"),
+            Self::ProposalExecuted { .. } => ("executed", "gov"),
+            Self::ProposalExecutionFailed { .. } => ("exfail", "gov"),
+            Self::ProposalCancelled { .. } => ("cancel", "gov"),
         };
         EventTopic { verb, noun }
     }

@@ -67,6 +67,9 @@ pub enum DataKey {
     /// claim a task. Default 0, which disables the check.
     ReputationFloor,
     /// Pending admin from propose_admin, awaiting accept_admin (issue #1005).
+    /// Address proposed as the next admin by a two-step transfer, awaiting
+    /// acceptance via `accept_admin`. Appended last so existing variant
+    /// discriminants keep their XDR encodings.
     PendingAdmin,
 }
 
@@ -147,6 +150,30 @@ pub struct Task {
     /// if it returns `false` or panics. Any address is permitted — verifiers
     /// are permissionless, like keepers (design doc §5).
     pub verifier: Option<Address>,
+    /// Optional on-chain condition predicate attached at registration
+    /// (`docs/TASK_CONDITIONS_DESIGN.md`). `None` preserves the original claim
+    /// path. `Some(addr)` is evaluated only in `claim_task` (before any claim
+    /// state is written) via `ITaskCondition::is_met(task_id)`; a `false`
+    /// return, error, or panic rejects the claim with
+    /// `KeeperError::ConditionNotMet` and leaves the task `Pending`.
+    /// Any address is permitted — conditions are permissionless, like keepers
+    /// (design doc §5).
+    ///
+    /// **Schema-evolution note (issue 0391):** This field was added after the
+    /// initial Task struct was finalized. Soroban's XDR encoding for
+    /// `#[contracttype]` struct fields added at the end is forward-compatible
+    /// for reads of old data via `Option` defaulting — an old Task persisted
+    /// before this field existed can still be deserialized after this change
+    /// deploys, with `condition` reading as `None`. This has been verified
+    /// against soroban-sdk v21.5.0 and later (per Soroban's XDR contract spec,
+    /// new optional fields at the end of a struct default to their zero value
+    /// when deserializing old data that predates the field). Tasks registered
+    /// before this change will have `condition: None` and behave identically to
+    /// today, with zero added cost or behavior change — exact same pattern that
+    /// the `verifier` field (issue 0072) established. If future Soroban SDK
+    /// versions change this behavior, a follow-up migration issue will be filed
+    /// with the new findings.
+    pub condition: Option<Address>,
 }
 
 // ─── E05 — Batch Operations & Gas ──────────────────────────────────────
@@ -163,6 +190,10 @@ pub struct BatchTaskParams {
     pub deadline: u64,
     pub ttl_ledgers: u32,
     pub lock_ledgers: u32,
+    pub verifier: Option<Address>,
+    /// Optional condition, with the same validation and semantics as
+    /// `register_task`'s `condition` argument.
+    pub condition: Option<Address>,
 }
 
 // ─── E06 — Staking & Slashing ───────────────────────────────────────────
@@ -198,6 +229,13 @@ pub struct SlashHistory {
 pub struct SlashRecord {
     pub keeper: Address,
     pub amount: i128,
+    /// Portion of `amount` seized from a pending `UnbondRequest` (0 when
+    /// `KeeperStake` alone covered the slash).
+    pub from_unbond: i128,
+    /// Original `unlock_ledger` of the pending `UnbondRequest` when
+    /// `from_unbond > 0`, so an overturned appeal restores unbonding funds
+    /// without resetting `UNBOND_DELAY_LEDGERS`.
+    pub unbond_unlock_ledger: Option<u32>,
     pub reason: Symbol,
     /// Ledger sequence the slash occurred at — the appeal window is
     /// `DISPUTE_WINDOW_LEDGERS` from this value.

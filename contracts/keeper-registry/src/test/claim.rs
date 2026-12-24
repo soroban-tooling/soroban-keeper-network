@@ -79,6 +79,7 @@ fn test_lock_window_extending_past_deadline_is_blocked_by_deadline_first() {
         &DEFAULT_TTL_LEDGERS,
         &1_000u32,
         &None,
+        &None,
     );
     s.registry.claim_task(&first, &id);
 
@@ -427,4 +428,25 @@ fn test_expire_executed_task_fails() {
         s.registry.try_expire_task(&id),
         Err(Ok(KeeperError::InvalidTaskStatus))
     );
+}
+
+#[test]
+fn test_is_claimable_returns_false_when_paused_and_true_after_unpause() {
+    let s = setup();
+    let keeper = Address::generate(&s.env);
+    let id = register_default_task(&s);
+
+    assert!(s.registry.is_claimable(&id));
+
+    s.registry.pause(&s.admin);
+    assert!(!s.registry.is_claimable(&id));
+    assert_eq!(
+        s.registry.try_claim_task(&keeper, &id),
+        Err(Ok(KeeperError::ContractPaused))
+    );
+
+    s.registry.unpause(&s.admin);
+    assert!(s.registry.is_claimable(&id));
+    s.registry.claim_task(&keeper, &id);
+    assert_eq!(s.registry.get_task(&id).status, TaskStatus::Claimed);
 }

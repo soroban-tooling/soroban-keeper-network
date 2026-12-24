@@ -2,7 +2,14 @@
 //! refund paths (owner cancel and permissionless expiry).
 //!
 //! `register_task`'s arity (owner, task_type, calldata, reward, deadline,
-//! ttl_ledgers, lock_ledgers, verifier) is inherent to the ABI: every field is
+//! ttl_ledgers, lock_ledgers, verifier, condition) is inherent to the ABI:
+//! every field is a distinct scalar a caller must supply, and a params struct
+//! would just move them without improving anything. The allow below is
+//! module-level, not on the function itself, because `#[contractimpl]`
+//! generates its spec entry and client method as sibling items in this module,
+//! not nested inside the `impl` block, so a function- or impl-level attribute
+//! does not cover them.
+//! ttl_ledgers, lock_ledgers, verifier, condition) is inherent to the ABI: every field is
 //! a distinct scalar a caller must supply, and a params struct would just move
 //! them without improving anything. The allow below is module-level, not on
 //! the function itself, because `#[contractimpl]` generates its spec entry
@@ -10,7 +17,7 @@
 //! `impl` block, so a function- or impl-level attribute does not cover them.
 #![allow(clippy::too_many_arguments)]
 
-use soroban_sdk::{contractimpl, log, Address, Bytes, Env};
+use soroban_sdk::{contractimpl, Address, Bytes, Env};
 
 use crate::constants::*;
 use crate::errors::KeeperError;
@@ -19,6 +26,7 @@ use crate::internal::*;
 use crate::reputation::{record_missed_claim, record_success, require_reputation_floor};
 use crate::types::{DataKey, Task, TaskStatus, TaskType};
 use crate::verifier::KeeperVerifierClient;
+use crate::TaskConditionClient;
 use crate::{KeeperRegistry, KeeperRegistryArgs, KeeperRegistryClient};
 
 #[contractimpl]
@@ -46,6 +54,12 @@ impl KeeperRegistry {
     //                  this function's own behavior — only `execute_task`
     //                  consumes it. Any address is accepted (verifiers are
     //                  permissionless).
+    //   condition    — optional pre-claim predicate implementing
+    //                  `ITaskCondition::is_met(task_id)` (evaluated only in
+    //                  `claim_task`). `None` preserves the original path;
+    //                  `Some(addr)` is stored on the task and is permissionless
+    //                  (any address is accepted). False or failed evaluation
+    //                  leaves the task Pending and returns `ConditionNotMet`.
     //
     // Returns the new task_id.
 
@@ -59,6 +73,7 @@ impl KeeperRegistry {
         ttl_ledgers: u32,
         lock_ledgers: u32,
         verifier: Option<Address>,
+        condition: Option<Address>,
     ) -> Result<u64, KeeperError> {
         require_not_paused(&e)?;
         owner.require_auth();
@@ -71,6 +86,7 @@ impl KeeperRegistry {
             calldata.len(),
             ttl_ledgers,
             lock_ledgers,
+            &condition,
         )?;
 
         bump_instance(&e);
@@ -92,9 +108,10 @@ impl KeeperRegistry {
             claim_ledger: None,
             lock_ledgers,
             verifier,
+            condition: condition.clone(),
         };
         save_task(&e, task_id, &task);
-        emit_task_registered(&e, task_id, &owner, reward, deadline);
+        emit_task_registered(&e, task_id, &owner, reward, deadline, condition);
 
         Ok(task_id)
     }
@@ -123,14 +140,17 @@ impl KeeperRegistry {
             TaskStatus::Pending | TaskStatus::Claimed => {}
             _ => return Err(KeeperError::InvalidTaskStatus),
         }
+        if e.ledger().timestamp() >= task.deadline {
+            return Err(KeeperError::DeadlinePassed);
+        }
 
-        bump_instance(&e);
-        reward_token(&e)?.transfer(&owner, &e.current_contract_address(), &additional);
         task.reward = task
             .reward
             .checked_add(additional)
-            .expect("reward overflow");
+            .ok_or(KeeperError::ArithmeticOverflow)?;
+        bump_instance(&e);
         save_task(&e, task_id, &task);
+        reward_token(&e)?.transfer(&owner, &e.current_contract_address(), &additional);
 
         emit_reward_increased(&e, task_id, task.reward);
         Ok(())
@@ -157,16 +177,19 @@ impl KeeperRegistry {
             TaskStatus::Pending | TaskStatus::Claimed => {}
             _ => return Err(KeeperError::InvalidTaskStatus),
         }
-        if new_deadline <= task.deadline {
+        if new_deadline <= task.deadline || new_deadline <= e.ledger().timestamp() {
             return Err(KeeperError::DeadlinePassed);
         }
 
+        let req_ttl = required_ttl_ledgers(&e, new_deadline);
+        let req_ttl_u32 = u32::try_from(req_ttl).map_err(|_| KeeperError::ArithmeticOverflow)?;
+
         bump_instance(&e);
         task.deadline = new_deadline;
+        task.ttl_ledgers = task.ttl_ledgers.max(req_ttl_u32);
         save_task(&e, task_id, &task);
 
         emit_deadline_extended(&e, task_id, new_deadline);
-        log!(&e, "Task {} deadline extended to {}", task_id, new_deadline);
         Ok(())
     }
     // ── update_verifier ──────────────────────────────────────────────────────
@@ -200,7 +223,6 @@ impl KeeperRegistry {
         Ok(())
     }
     // ── claim_task ───────────────────────────────────────────────────────────
-
     //
     // Permissionless first-come-first-served claiming. A Pending task may be
     // claimed by anyone; a Claimed task may be re-claimed only after its
@@ -212,6 +234,57 @@ impl KeeperRegistry {
     // `ReputationBelowFloor`. The check runs after the task-state checks, so
     // that error always means "claimable, but not by you", and before any
     // write, so a rejected claim records nothing against the previous claimer.
+    //
+    // ── Condition Resource Cost (docs/TASK_CONDITIONS_DESIGN.md §3) ────────
+    //
+    // When a task carries an optional condition (E10), claim_task calls it to
+    // check whether the underlying off-chain trigger is satisfied. The calling
+    // keeper bears the FULL resource cost of the condition sub-call:
+    //
+    // 1. **Cost Bearer:** The claiming keeper's transaction pays for all CPU,
+    //    memory, and storage operations incurred by the condition contract.
+    //    If the condition is expensive or intentionally resource-intensive,
+    //    the keeper may discover after submission that the claim cost far
+    //    exceeds expectation, turning a seemingly profitable task into a net
+    //    loss.
+    //
+    // 2. **Resource Budget Caps:** Soroban does NOT expose any mechanism to
+    //    cap sub-call resource consumption from the caller's side. Unlike
+    //    Ethereum's EVM (which supports gas stipends like `call{gas: g}()`),
+    //    Soroban shares a monolithic transaction budget across all sub-calls.
+    //    If a condition exhausts the transaction's budget, the entire tx fails.
+    //
+    // 3. **Pre-Claim Simulation (Keeper-Bot Strategy):**
+    //    A keeper bot MUST simulate the condition via `simulateTransaction`
+    //    BEFORE submitting claim_task. Recommended workflow:
+    //
+    //    a. Fetch the task via get_task; if task.condition is None, proceed.
+    //    b. If task.condition is Some(addr):
+    //       - Simulate ITaskCondition::is_met(task_id) against addr.
+    //       - Record the simulated CPU/memory cost and boolean outcome.
+    //    c. If is_met returns false, do not claim; condition not met yet.
+    //    d. If is_met returns true:
+    //       - Calculate: claim_cost = base_claim_tx_cost + condition_sim_cost.
+    //       - Only claim if: task.reward >= claim_cost + off_chain_cost + margin.
+    //    e. If simulated is_met panics or times out, treat as high-risk
+    //       and skip or apply stricter validation thresholds.
+    //
+    // 4. **Panic Isolation:**
+    //    If the condition panics (a sign the contract is broken or malicious),
+    //    claim_task catches the panic via try_is_met, returns
+    //    ConditionNotMet, and leaves the task Pending and retryable.
+    //    The transaction does NOT abort; the keeper is free to retry later
+    //    or wait for the deadline and call expire_task to recover escrow.
+    //
+    // 5. **Keeper-Bot Task-Selection Requirements (Epic E15):**
+    //    Any keeper-bot task-selection logic must:
+    //    - Inspect task.condition on every TaskRegistered event discovery.
+    //    - Build or reference a local allowlist/catalog of known-safe
+    //      conditions with benchmarked costs.
+    //    - Reject unknown or expensive conditions unless explicitly
+    //      allowlisted or the reward is sufficiently large (e.g., 3x cost).
+    //    - Simulate the condition pre-claim to confirm it returns true
+    //      and costs less than a threshold before attempting to claim.
 
     pub fn claim_task(e: Env, keeper: Address, task_id: u64) -> Result<(), KeeperError> {
         require_not_paused(&e)?;
@@ -245,9 +318,23 @@ impl KeeperRegistry {
         };
         require_reputation_floor(&e, &keeper)?;
 
+        if let Some(condition) = task.condition.clone() {
+            let is_met = matches!(
+                TaskConditionClient::new(&e, &condition).try_is_met(&task_id),
+                Ok(Ok(true))
+            );
+            if !is_met {
+                emit_condition_not_met(&e, task_id, &condition);
+                return Err(KeeperError::ConditionNotMet);
+            }
+        }
+
         bump_instance(&e);
-        if let Some(missed) = missed_claimer {
-            record_missed_claim(&e, &missed);
+        if let Some(missed) = &missed_claimer {
+            // Skip reputation accounting for self-claim takeovers (missed == task.owner)
+            if missed != &task.owner {
+                record_missed_claim(&e, missed);
+            }
         }
         task.status = TaskStatus::Claimed;
         task.claimer = Some(keeper.clone());
@@ -278,8 +365,28 @@ impl KeeperRegistry {
     // size is bounded by `MAX_PROOF_LEN` since event data is charged against
     // the paying keeper's transaction resource budget.
     //
+    // ── Distinction: Conditions vs Verifiers ─────────────────────────────
+    //
+    // **Conditions (E10, claim-time gate):** Optional check evaluating whether
+    // the task's underlying reason (e.g., price > threshold) is true, gating
+    // whether a keeper can even claim. Called in claim_task. Expensive
+    // conditions can grief claiming attempts (cost borne by every attempted
+    // claimer). Documented in docs/TASK_CONDITIONS_DESIGN.md §3.
+    //
+    // **Verifiers (E04, execution-time gate):** Optional check validating that
+    // a keeper's submitted proof is valid, gating reward crediting. Called in
+    // execute_task. Expensive verifiers cost only the claiming keeper who
+    // actually executes (one verified attempt per claimed task). Documented in
+    // docs/VERIFIER_DESIGN.md §3.
+    //
+    // Both are optional, independent, and orthogonal. A task can have:
+    // - Neither: today's MVP behavior (no condition, no verifier).
+    // - Condition only: keeper must pass condition to claim; proof trusted.
+    // - Verifier only: keeper claims freely; proof must pass verifier.
+    // - Both: keeper must pass condition to claim AND verifier to get paid.
+    //
     // Verifier resource cost note: When an `IKeeperVerifier` is attached to
-    // a task (Phase 2), the calling keeper pays for the full gas/resource cost
+    // a task (E04), the calling keeper pays for the full gas/resource cost
     // of the verifier sub-call. Soroban does not support caller-side sub-call
     // budget caps; keepers should simulate the verifier (`verify`) pre-claim
     // to estimate resource cost before committing to a claim (see
@@ -340,12 +447,20 @@ impl KeeperRegistry {
         // into KeeperReward once its unlock_ledger passes undisputed.
         let window = dispute_window_ledgers(&e);
         if window > 0 {
-            add_pending_credit(&e, &keeper, task_id, keeper_net, window);
+            // A full pending list is finalized first by the helper; emit an
+            // event for each credit that moved into KeeperReward as a result.
+            let finalized = add_pending_credit(&e, &keeper, task_id, keeper_net, window)?;
+            for (finalized_id, amount) in finalized.iter() {
+                emit_rewards_finalized(&e, &keeper, finalized_id, amount);
+            }
         } else {
             credit_keeper(&e, &keeper, keeper_net)?;
         }
         accrue_fee(&e, fee)?;
-        record_success(&e, &keeper);
+        // Skip reputation accounting for self-executed tasks (keeper == task.owner)
+        if keeper != task.owner {
+            record_success(&e, &keeper);
+        }
 
         task.status = TaskStatus::Executed;
         save_task(&e, task_id, &task);
@@ -381,6 +496,14 @@ impl KeeperRegistry {
         // Effects before interaction: a re-entrant cancel must find the task
         // already Cancelled and be rejected by the status guard above.
         let refund = task.reward;
+        
+        // Record missed claim for the previous claimer (unless it's the owner)
+        if let Some(claimer) = &task.claimer {
+            if claimer != &task.owner {
+                record_missed_claim(&e, claimer);
+            }
+        }
+        
         task.status = TaskStatus::Cancelled;
         save_task(&e, task_id, &task);
 
@@ -415,6 +538,14 @@ impl KeeperRegistry {
         // now sees status Expired and is rejected by the guard above, so the
         // refund can never be paid twice out of the contract's pooled escrow.
         bump_instance(&e);
+        
+        // Record missed claim for the previous claimer (unless it's the owner)
+        if let Some(claimer) = &task.claimer {
+            if claimer != &task.owner {
+                record_missed_claim(&e, claimer);
+            }
+        }
+        
         task.status = TaskStatus::Expired;
         save_task(&e, task_id, &task);
 
@@ -454,10 +585,34 @@ impl KeeperRegistry {
         bump_instance(&e);
         // Effects before interaction.
         // Issue #1003: remove the entry instead of setting to 0 to avoid ledger bloat
+        // Effects before interaction. Remove the entry rather than storing 0
+        // so a fully withdrawn keeper does not retain an empty persistent slot.
         e.storage().persistent().remove(&key);
         reward_token(&e)?.transfer(&e.current_contract_address(), &keeper, &balance);
 
         emit_rewards_withdrawn(&e, &keeper, balance);
         Ok(balance)
+    }
+
+    // ── renew_task_ttl ───────────────────────────────────────────────────────
+    //
+    // Permissionless: any caller can extend the instance and persistent TTL of
+    // an active (`Pending` or `Claimed`) task without altering any task fields.
+    // Terminal tasks are rejected with `InvalidTaskStatus`.
+
+    pub fn renew_task_ttl(e: Env, task_id: u64) -> Result<(), KeeperError> {
+        let task = load_task(&e, task_id)?;
+        match task.status {
+            TaskStatus::Pending | TaskStatus::Claimed => {}
+            _ => return Err(KeeperError::InvalidTaskStatus),
+        }
+
+        bump_instance(&e);
+        e.storage().persistent().extend_ttl(
+            &DataKey::Task(task_id),
+            task.ttl_ledgers,
+            task.ttl_ledgers,
+        );
+        Ok(())
     }
 }

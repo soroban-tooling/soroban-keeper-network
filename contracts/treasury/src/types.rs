@@ -24,7 +24,7 @@ pub enum DataKey {
     /// remainder unaccounted for.
     RecipientShares(Address),
     /// A recipient's withdrawable balance, credited by `distribute` and
-    /// zeroed by `withdraw`.
+    /// removed by `withdraw` once paid out.
     RecipientBalance(Address),
     /// Lifetime total ever credited to this recipient. Unlike
     /// `RecipientBalance`, this never decreases — it is the "total ever
@@ -34,6 +34,10 @@ pub enum DataKey {
     /// truth an indexer's independently-summed `Distributed` events must
     /// agree with once it is caught up.
     TotalDistributed,
+    /// Sum of all currently-unwithdrawn recipient balances. Used to compute
+    /// `unallocated_balance = token.balance(self) - total_unwithdrawn` without
+    /// scanning every recipient.
+    TotalUnwithdrawn,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
