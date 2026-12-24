@@ -7,6 +7,16 @@ use soroban_sdk::{
     Address, BytesN, Env, IntoVal, Symbol, Val, Vec,
 };
 
+#[contract]
+struct ZeroSupplyToken;
+
+#[contractimpl]
+impl ZeroSupplyToken {
+    pub fn total_supply(_env: Env) -> i128 {
+        0
+    }
+}
+
 #[allow(dead_code)]
 struct TestContext {
     env: Env,
@@ -88,6 +98,80 @@ fn test_version_view_and_initialization() {
     // Re-initialization must fail
     let res = client.try_initialize(&admin, &token_id, &registry_id);
     assert_eq!(res, Err(Ok(GovernanceError::AlreadyInitialized)));
+}
+
+#[test]
+fn test_initialize_requires_admin_auth() {
+    let env = Env::default();
+
+    let admin = Address::generate(&env);
+    let early_keepers = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let core_team = Address::generate(&env);
+    let public_dist = Address::generate(&env);
+
+    // Set up token contract
+    let token_id = env.register(governance_token::GovernanceToken, ());
+    let token_client = governance_token::GovernanceTokenClient::new(&env, &token_id);
+    env.mock_all_auths();
+    token_client.initialize(&admin, &early_keepers, &treasury, &core_team, &public_dist);
+    env.mock_auths(&[]);
+
+    let registry_id = Address::generate(&env);
+    let governance_id = env.register(GovernanceContract, ());
+    let client = GovernanceContractClient::new(&env, &governance_id);
+
+    let result = client.try_initialize(&admin, &token_id, &registry_id);
+    assert!(
+        result.is_err(),
+        "initialization must fail without the admin's authorization"
+    );
+}
+
+#[test]
+fn test_initialize_validates_distinct_addresses() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let early_keepers = Address::generate(&env);
+    let treasury = Address::generate(&env);
+    let core_team = Address::generate(&env);
+    let public_dist = Address::generate(&env);
+
+    let token_id = env.register(governance_token::GovernanceToken, ());
+    let token_client = governance_token::GovernanceTokenClient::new(&env, &token_id);
+    token_client.initialize(&admin, &early_keepers, &treasury, &core_team, &public_dist);
+
+    let governance_id = env.register(GovernanceContract, ());
+    let client = GovernanceContractClient::new(&env, &governance_id);
+
+    // Attempt to initialize with kprs_token == registry (same address)
+    let same_addr = Address::generate(&env);
+    let res = client.try_initialize(&admin, &same_addr, &same_addr);
+
+    // Should fail with InvalidParameterValue
+    assert_eq!(res, Err(Ok(GovernanceError::InvalidParameterValue)));
+}
+
+#[test]
+fn test_initialize_validates_token_supply() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let registry_id = Address::generate(&env);
+
+    let governance_id = env.register(GovernanceContract, ());
+    let client = GovernanceContractClient::new(&env, &governance_id);
+
+    let uninit_token = env.register(ZeroSupplyToken, ());
+
+    // Attempt to initialize with a token that has no supply
+    let res = client.try_initialize(&admin, &uninit_token, &registry_id);
+
+    // Should fail with InvalidParameterValue because token is not initialized
+    assert_eq!(res, Err(Ok(GovernanceError::InvalidParameterValue)));
 }
 
 #[test]

@@ -169,6 +169,10 @@ const HELP: Record<KeeperErrorCode, { message: string; hint: string }> = {
     message: "The reputation floor is above the highest value a keeper can reach.",
     hint: "Set a floor within the allowed range.",
   },
+  [KeeperErrorCode.ConditionNotMet]: {
+    message: "The task's condition is not currently satisfied.",
+    hint: "Wait for the condition to become true, then retry claiming the task.",
+  },
 };
 
 /**

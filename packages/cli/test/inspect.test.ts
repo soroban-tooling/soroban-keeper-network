@@ -23,7 +23,7 @@ describe("skn inspect protocol summary (#706)", () => {
     expect(result.exitCode).toBe(EXIT.ok);
     expect(result.stderr).toBe("");
     expect(result.stdout).toContain(`contract ${CONTRACT_ID} on testnet`);
-    expect(result.stdout).toContain("version:           3 (compatible (supported: 1..3))");
+    expect(result.stdout).toContain("version:           3 (compatible (supported: 1..6))");
     expect(result.stdout).toContain("paused:            false");
     expect(result.stdout).toContain("fee bps:           300 (3.00%)");
     expect(result.stdout).toContain("min reward:        1000000 stroops");
@@ -78,10 +78,10 @@ describe("skn inspect protocol summary (#706)", () => {
       taskCount: 7,
       compatible: true,
       status: "compatible",
-      supportedVersions: { min: 1, max: 3 },
+      supportedVersions: { min: 1, max: 6 },
       compatibility: {
         status: "compatible",
-        supported: { min: 1, max: 3 },
+        supported: { min: 1, max: 6 },
       },
     });
   });
@@ -102,7 +102,7 @@ describe("skn inspect protocol summary (#706)", () => {
     const result = await run(["inspect", "--contract-id", CONTRACT_ID], { server });
 
     expect(result.exitCode).toBe(EXIT.ok);
-    expect(result.stdout).toContain("version:           99 (contract-newer (supported: 1..3))");
+    expect(result.stdout).toContain("version:           99 (contract-newer (supported: 1..6))");
     expect(result.stdout).toContain("sdk compatibility: contract-newer");
     expect(result.stderr).toContain(
       "skn: warning: The deployed keeper-registry reports VERSION 99",
