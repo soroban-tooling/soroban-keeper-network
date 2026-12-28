@@ -1616,7 +1616,7 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "hex",
- "opentelemetry 0.30.0",
+ "opentelemetry 0.33.1",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "reqwest",
@@ -1956,7 +1956,8 @@ dependencies = [
  "futures-sink",
  "js-sys",
  "pin-project-lite",
- "thiserror 2.0.20",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
